@@ -82,6 +82,8 @@ TextStyle titleStyle(context){
       } else {
         Navigator.pushReplacementNamed(context, '/welcome');
       }
+    } else {
+      Navigator.pushReplacementNamed(context, '/welcome');
     }
   }
 

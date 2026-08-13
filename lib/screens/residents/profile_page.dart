@@ -56,7 +56,7 @@ class _ProfilePageState extends State<ProfilePage> {
         .doc(user?.uid)
         .get();
 
-    final tempJoinedOrgs = joinedOrgs['orgs']??[]; // ??[] makes empty list
+    final tempJoinedOrgs = joinedOrgs.data()?['orgs'] ?? []; // ??[] makes empty list
 
     for (int i = 0; i < tempJoinedOrgs.length; i++){
       FirebaseFirestore.instance.collection("organizations").where('name', isEqualTo: tempJoinedOrgs[i]).get().then(

@@ -31,40 +31,58 @@ class _ResidentsHomeState extends State<ResidentsHome> {
         .doc(user.uid)
         .get();
 
-    final location = userDoc.data()?['location'];
-    if (location == null) {
-      throw Exception("User does not have a location set");
+    final joinedOrgNames = List<String>.from(userDoc.data()?['orgs'] ?? []);
+    if (joinedOrgNames.isEmpty) {
+      return [];
     }
 
-    final orgQuery =
-    await FirebaseFirestore.instance
-        .collection('organizations')
-        .where('name', isEqualTo: location)
-        .limit(1)
-        .get();
-
-    if (orgQuery.docs.isEmpty) {
-      throw Exception("No organization found with name: $location");
-    }
-
-    print("Organization found: ${orgQuery.docs.first.data()}");
-    final orgDocId = orgQuery.docs.first.id;
-
-// Get current time
     final now = DateTime.now();
 
-    final announcementsSnapshot =
-    await FirebaseFirestore.instance
-        .collection('organizations')
-        .doc(orgDocId)
-        .collection('activities')
-        .where('dateTime', isGreaterThanOrEqualTo: Timestamp.fromDate(now)) // 👈 filter here
-        .orderBy('dateTime', descending: true)
-        .get();
+    final eventsByOrg = await Future.wait(joinedOrgNames.map((orgName) async {
+      final orgQuery =
+      await FirebaseFirestore.instance
+          .collection('organizations')
+          .where('name', isEqualTo: orgName)
+          .limit(1)
+          .get();
 
-    return announcementsSnapshot.docs
-        .map((doc) => {'id': doc.id, 'orgId': orgDocId, ...doc.data()})
-        .toList();
+      if (orgQuery.docs.isEmpty) {
+        return <Map<String, dynamic>>[];
+      }
+
+      final orgDoc = orgQuery.docs.first;
+      final orgDocId = orgDoc.id;
+      final orgData = orgDoc.data();
+
+      final activitiesSnapshot =
+      await FirebaseFirestore.instance
+          .collection('organizations')
+          .doc(orgDocId)
+          .collection('activities')
+          .where('dateTime', isGreaterThanOrEqualTo: Timestamp.fromDate(now))
+          .orderBy('dateTime')
+          .get();
+
+      return activitiesSnapshot.docs
+          .map((doc) => {
+            'id': doc.id,
+            'orgId': orgDocId,
+            'orgName': orgData['name'] ?? orgName,
+            'orgLocation': orgData['location'],
+            ...doc.data(),
+          })
+          .toList();
+    }));
+
+    final allEvents = eventsByOrg.expand((events) => events).toList();
+
+    allEvents.sort((a, b) {
+      final aTime = (a['dateTime'] as Timestamp?)?.toDate() ?? DateTime.now();
+      final bTime = (b['dateTime'] as Timestamp?)?.toDate() ?? DateTime.now();
+      return aTime.compareTo(bTime);
+    });
+
+    return allEvents;
   }
 
   @override
@@ -141,6 +159,8 @@ class _ResidentsHomeState extends State<ResidentsHome> {
                                       final title = item['title'] ?? 'No title';
                                       final eventId = item['id'];
                                       final orgId = item['orgId'];
+                                      final orgName = item['orgName'];
+                                      final orgLocation = item['orgLocation'];
 
                                       return StreamBuilder<DocumentSnapshot>(
                                         stream:
@@ -178,7 +198,7 @@ class _ResidentsHomeState extends State<ResidentsHome> {
                                               //   color: isJoined ? Colors.green : Colors.grey,
                                               // ),
                                               title: Text(
-                                                title,
+                                                orgName + ' - ' + title,
                                                 maxLines: 2,
                                                 overflow: TextOverflow.ellipsis,
                                                 style: const TextStyle(
@@ -186,11 +206,32 @@ class _ResidentsHomeState extends State<ResidentsHome> {
                                                   fontSize: 18,
                                                 ),
                                               ),
-                                              subtitle: Text(
-                                                date != null
-                                                    ? DateFormat.yMMMd().add_jm().format(date)
-                                                    : 'No timestamp',
+                                              subtitle: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    date != null
+                                                        ? DateFormat.yMMMd().add_jm().format(date)
+                                                        : 'No timestamp',
+                                                  ),
+                                                  // if (orgName != null)
+                                                  //   Text(
+                                                  //     orgName,
+                                                  //     style: const TextStyle(
+                                                  //       fontWeight: FontWeight.w600,
+                                                  //     ),
+                                                  //   ),
+                                                  if (orgLocation != null)
+                                                    Text(
+                                                      orgLocation,
+                                                      style: TextStyle(
+                                                        color: Colors.grey[600],
+                                                        fontSize: 12,
+                                                      ),
+                                                    ),
+                                                ],
                                               ),
+                                              isThreeLine: true,
                                               trailing: Row(
                                                 mainAxisSize: MainAxisSize.min,
                                                 children: [

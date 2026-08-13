@@ -34,7 +34,7 @@ class _SignuporgState extends State<Signuporg> {
     user.then(
         (DocumentSnapshot doc) {
           final data = doc.data() as Map<String, dynamic>;
-          final org = data['orgs'] ?? [] as List<String>;
+          final org = List<String>.from(data['orgs'] ?? []);
           print(org);
           if(org.contains(widget.namee) == false){
             setState(() {joined = false;});
