@@ -197,14 +197,29 @@ class _ResidentsHomeState extends State<ResidentsHome> {
                                               //   isJoined ? Icons.check_circle : Icons.event,
                                               //   color: isJoined ? Colors.green : Colors.grey,
                                               // ),
-                                              title: Text(
-                                                orgName + ' - ' + title,
-                                                maxLines: 2,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
-                                                  fontWeight: FontWeight.bold,
-                                                  fontSize: 18,
-                                                ),
+                                              title: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    orgName + ': ',
+                                                    maxLines: 3,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: const TextStyle(
+                                                      fontWeight: FontWeight.bold,
+                                                      fontSize: 18,
+                                                    ),
+                                                  ),
+                                                  Text(
+                                                    title,
+                                                    textAlign: TextAlign.left,
+                                                    maxLines: 3,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: const TextStyle(
+                                                      fontWeight: FontWeight.w600,
+                                                      fontSize: 17,
+                                                    ),
+                                                  ),
+                                                ],
                                               ),
                                               subtitle: Column(
                                                 crossAxisAlignment: CrossAxisAlignment.start,

@@ -46,7 +46,6 @@ class AnnouncementsPage extends StatelessWidget {
     //   .collection()
   }
 
-
   Future<List<Map<String, dynamic>>> fetchAnnouncements() async {
     final user = FirebaseAuth.instance.currentUser;
 
@@ -54,36 +53,70 @@ class AnnouncementsPage extends StatelessWidget {
       throw Exception("User not logged in");
     }
 
-    final userDoc = await FirebaseFirestore.instance
+    final userDoc =
+    await FirebaseFirestore.instance
         .collection('users')
         .doc(user.uid)
         .get();
 
-    final location = userDoc.data()?['location'];
-    if (location == null) {
-      throw Exception("User does not have a location set");
+    final joinedOrgNames = List<String>.from(userDoc.data()?['orgs'] ?? []);
+    if (joinedOrgNames.isEmpty) {
+      return [];
     }
 
-    final orgQuery = await FirebaseFirestore.instance
-        .collection('organizations')//todo get all signup orgzanizations
-        .where('name', isEqualTo: location)
-        .limit(1)
-        .get();
+    final now = DateTime.now();
 
-    if (orgQuery.docs.isEmpty) {
-      throw Exception("No organization found with name: $location");
-    }
+    final thirtyDaysAgo = DateTime(
+      now.year,
+      now.month,
+      now.day,
+    ).subtract(const Duration(days: 30));
 
-    final orgDocId = orgQuery.docs.first.id;
+    final eventsByOrg = await Future.wait(joinedOrgNames.map((orgName) async {
+      final orgQuery =
+      await FirebaseFirestore.instance
+          .collection('organizations')
+          .where('name', isEqualTo: orgName)
+          .limit(1)
+          .get();
 
-    final announcementsSnapshot = await FirebaseFirestore.instance
-        .collection('organizations')
-        .doc(orgDocId)
-        .collection('announcements')
-        .orderBy('timestamp', descending: true)
-        .get();
+      if (orgQuery.docs.isEmpty) {
+        return <Map<String, dynamic>>[];
+      }
 
-    return announcementsSnapshot.docs.map((doc) => doc.data()).toList();
+      final orgDoc = orgQuery.docs.first;
+      final orgDocId = orgDoc.id;
+      final orgData = orgDoc.data();
+
+      final activitiesSnapshot =
+      await FirebaseFirestore.instance
+          .collection('organizations')
+          .doc(orgDocId)
+          .collection('announcements')
+          .where('timestamp', isGreaterThanOrEqualTo: Timestamp.fromDate(thirtyDaysAgo))
+          .orderBy('timestamp')
+          .get();
+
+      return activitiesSnapshot.docs
+          .map((doc) => {
+        'id': doc.id,
+        'orgId': orgDocId,
+        'orgName': orgData['name'] ?? orgName,
+        'orgLocation': orgData['location'],
+        ...doc.data(),
+      })
+          .toList();
+    }));
+
+    final allEvents = eventsByOrg.expand((events) => events).toList();
+
+    allEvents.sort((a, b) {
+      final aTime = (a['dateTime'] as Timestamp?)?.toDate() ?? DateTime.now();
+      final bTime = (b['dateTime'] as Timestamp?)?.toDate() ?? DateTime.now();
+      return aTime.compareTo(bTime);
+    });
+
+    return allEvents;
   }
 
 
@@ -130,6 +163,8 @@ class AnnouncementsPage extends StatelessWidget {
                   final description = item['description'];
                   final timestamp = item['timestamp'] as Timestamp?;
                   final date = timestamp?.toDate();
+                  final poster = item['postedBy'];
+                  final orgID = item['orgName'];
 
                   return Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 20.0),
@@ -140,12 +175,23 @@ class AnnouncementsPage extends StatelessWidget {
                       child: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 12.0),
                         child: ListTile(
-
-                          title: Text(description ?? 'No description'),
-                          subtitle: Text(
-                            date != null
-                                ? DateFormat.yMMMd().add_jm().format(date)
-                                : 'No timestamp',
+                          title: Column(
+                            children: [
+                              Text(orgID, style: TextStyle(fontWeight: FontWeight.w900, fontSize: 20)),
+                              Text(description ?? 'No description'),
+                            ],
+                          ),
+                          subtitle: Column(
+                            children: [
+                              Text(
+                                "  Posted by: " + poster, style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16),
+                              ),
+                              Text(
+                                date != null
+                                    ? DateFormat.yMMMd().add_jm().format(date)
+                                    : 'No timestamp',
+                              )
+                            ],
                           ),
                           onTap: () {},
                         ),
