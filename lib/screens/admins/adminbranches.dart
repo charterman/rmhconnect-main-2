@@ -14,6 +14,8 @@ class Adminbranches extends StatefulWidget {
 class _AdminbranchesState extends State<Adminbranches> {
   late TextEditingController namecontrol = TextEditingController();
   late TextEditingController loccontrol = TextEditingController();
+  TextEditingController? _searchController = TextEditingController();
+  String? _searchQuery = '';
 
   Future<void> addOrganizationBranch(String name, String location) async {
     try {
@@ -47,6 +49,44 @@ class _AdminbranchesState extends State<Adminbranches> {
         .toSet();
   }
 
+  Widget _buildSearchAndFilter(_availableOrgs) {
+    return Container(
+      color: backgroundColor.withOpacity(0.05),
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+      child: Column(
+        children: [
+          // Search bar
+          TextField(
+            controller: _searchController,
+            decoration: InputDecoration(
+              hintText: 'Search branches...',
+              prefixIcon: const Icon(Icons.search),
+              suffixIcon: _searchQuery!.isNotEmpty
+                  ? IconButton(
+                icon: const Icon(Icons.clear),
+                onPressed: () {
+                  _searchController!.clear();
+                  setState(() => _searchQuery = '');
+                },
+              )
+                  : null,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: Colors.grey.shade300),
+              ),
+              contentPadding:
+              const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+              filled: true,
+              fillColor: Colors.white,
+            ),
+          ),
+          const SizedBox(height: 8),
+          // Org filter chips
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -56,6 +96,7 @@ class _AdminbranchesState extends State<Adminbranches> {
         title: Text("Charities", style: titling),
         centerTitle: true,
       ),
+
       body: Center(
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 18.0),
@@ -92,47 +133,54 @@ class _AdminbranchesState extends State<Adminbranches> {
                         child: Text("You are not an admin of any organizations."));
                   }
 
-                  return ListView.builder(
-                    itemCount: orgDocs.length,
-                    itemBuilder: (context, index) {
-                      final data =
-                      orgDocs[index].data() as Map<String, dynamic>;
-                      final String nbname = data['name'] ?? 'Unknown Name';
-                      final String nbloc =
-                          data['location'] ?? 'Unknown Location';
+                  return ListView(
+                    children: [
+                      _buildSearchAndFilter(adminOrgNames),
+                      ListView.builder(
+                        shrinkWrap: true,
+                        physics: NeverScrollableScrollPhysics(),
+                        itemCount: orgDocs.length,
+                        itemBuilder: (context, index) {
+                          final data =
+                          orgDocs[index].data() as Map<String, dynamic>;
+                          final String nbname = data['name'] ?? 'Unknown Name';
+                          final String nbloc =
+                              data['location'] ?? 'Unknown Location';
 
-                      return GestureDetector(
-                        onTap: () {
-                          Navigator.pushNamed(
-                            context,
-                            '/admin_branch_details',
-                            arguments: {
-                              'name': nbname,
-                              'location': nbloc,
+                          return GestureDetector(
+                            onTap: () {
+                              Navigator.pushNamed(
+                                context,
+                                '/admin_branch_details',
+                                arguments: {
+                                  'name': nbname,
+                                  'location': nbloc,
+                                },
+                              );
                             },
+                            child: Card(
+                              clipBehavior: Clip.antiAlias,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(25.0),
+                              ),
+                              color: CharityConnectTheme.cardColor,
+                              child: ListTile(
+                                leading: const Icon(Icons.home,
+                                    color: CharityConnectTheme.primaryColor),
+                                title: Text(nbname,
+                                    style: const TextStyle(
+                                        fontSize: 24,
+                                        fontWeight: FontWeight.bold)),
+                                // subtitle: Text(nbloc,
+                                //     style: const TextStyle(
+                                //         fontSize: 18,
+                                //         fontStyle: FontStyle.italic)),
+                              ),
+                            ),
                           );
                         },
-                        child: Card(
-                          clipBehavior: Clip.antiAlias,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(25.0),
-                          ),
-                          color: CharityConnectTheme.cardColor,
-                          child: ListTile(
-                            leading: const Icon(Icons.home,
-                                color: CharityConnectTheme.primaryColor),
-                            title: Text(nbname,
-                                style: const TextStyle(
-                                    fontSize: 24,
-                                    fontWeight: FontWeight.bold)),
-                            subtitle: Text(nbloc,
-                                style: const TextStyle(
-                                    fontSize: 18,
-                                    fontStyle: FontStyle.italic)),
-                          ),
-                        ),
-                      );
-                    },
+                      ),
+                    ],
                   );
                 },
               );

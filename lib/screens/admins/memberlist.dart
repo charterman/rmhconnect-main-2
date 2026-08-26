@@ -68,6 +68,34 @@ class memberlist extends StatelessWidget {
                       ),
                     ],
                   ),
+                if (role == "admin")
+                  PopupMenuButton<SampleItem>(
+                    icon: const Icon(Icons.more_horiz,
+                        color: Colors.black, size: 30),
+                    itemBuilder: (BuildContext context) =>
+                    <PopupMenuEntry<SampleItem>>[
+                      PopupMenuItem(
+                        value: SampleItem.itemOne,
+                        onTap: () async {
+                          String? moveorg = org ?? " ";
+                          final doc = await FirebaseFirestore.instance.collection('users').doc(uid).get();
+                          Map<String, dynamic> currentRole = {};
+                          final data = doc.data();
+                          if (data != null && data['role'] is Map) {
+                            currentRole = Map<String, dynamic>.from(data['role']);
+                          }
+                          currentRole[moveorg] = "user";
+                          await FirebaseFirestore.instance
+                              .collection('users')
+                              .doc(uid)
+                              .update({
+                            "role": currentRole,
+                          });
+                        },
+                        child: Text('Demote'),
+                      ),
+                    ],
+                  ),
               ]
 
           ),
