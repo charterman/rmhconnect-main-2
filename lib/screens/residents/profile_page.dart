@@ -59,18 +59,13 @@ class _ProfilePageState extends State<ProfilePage> {
     final tempJoinedOrgs = joinedOrgs.data()?['orgs'] ?? []; // ??[] makes empty list
 
     for (int i = 0; i < tempJoinedOrgs.length; i++){
-      FirebaseFirestore.instance.collection("organizations").where('name', isEqualTo: tempJoinedOrgs[i]).get().then(
-              (querySnapshot){
-            for (var docSnapshot in querySnapshot.docs) {
-              //      print('docSnapshot ID: ${docSnapshot.id}');
-              joinedOrganizations.add(docSnapshot.data());
-            }
-            //print('Temp Joined Org: ${tempJoinedOrgs[i]}');
-          }
-      );
+      final querySnapshot = await FirebaseFirestore.instance.collection("organizations").where('name', isEqualTo: tempJoinedOrgs[i]).get();
+      for (var docSnapshot in querySnapshot.docs) {
+        setState(() {
+          joinedOrganizations.add(docSnapshot.data());
+        });
+      }
     }
-    //print('tempJoinedOrgs: ${tempJoinedOrgs.length}');
-    //print('joinedOrganizations: ${joinedOrganizations.length}');
   }
 
   Future<void> init() async{
