@@ -2,11 +2,16 @@ import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:rmhconnect/constants.dart';
 import 'package:rmhconnect/screens/ProfilePhoto.dart';
+import 'package:rmhconnect/screens/admins/create_post_sheet.dart';
+import 'package:rmhconnect/screens/messages/new_message_page.dart';
+import 'package:rmhconnect/services/user_id_service.dart';
+import 'package:rmhconnect/widgets/account_settings_sheet.dart';
+import 'package:rmhconnect/widgets/app_cards.dart';
+import 'package:rmhconnect/services/session.dart';
 
 // ─── Design constants ────────────────────────────────────────────────────────
 const Color kHeaderBlue = Color(0xFF0B3BA3);
@@ -55,6 +60,7 @@ class _AdminProfileState extends State<AdminProfile> {
   String name     = '';
   String role     = '';
   String email    = '';
+  String userId   = '';
   String location = '';
   File?   _imageFile;
   String? profileImageUrl;
@@ -62,6 +68,9 @@ class _AdminProfileState extends State<AdminProfile> {
   List<HistoryEntry> _allHistory   = [];
   bool _historyLoading             = true;
   String? _selectedHistoryFilter;
+
+  List<String> _managedBranches = [];
+  bool _branchesLoading         = true;
 
   static const List<String> _historyTypes = [
     'events',
@@ -85,15 +94,15 @@ class _AdminProfileState extends State<AdminProfile> {
   @override
   void initState() {
     super.initState();
-    user = FirebaseAuth.instance.currentUser;
+    user = Session.auth.currentUser;
     _init();
   }
 
   Future<void> _init() async {
-    final currentUser = FirebaseAuth.instance.currentUser;
+    final currentUser = Session.auth.currentUser;
     if (currentUser == null) return;
 
-    final userDoc = await FirebaseFirestore.instance
+    final userDoc = await Session.db
         .collection('users')
         .doc(currentUser.uid)
         .get();
@@ -102,7 +111,7 @@ class _AdminProfileState extends State<AdminProfile> {
       try { profileImageUrl = userDoc['profileImageUrl']; }
       catch (_) {
         profileImageUrl = null;
-        FirebaseFirestore.instance
+        Session.db
             .collection('users')
             .doc(currentUser.uid)
             .update({'profileImageUrl': null});
@@ -119,6 +128,24 @@ class _AdminProfileState extends State<AdminProfile> {
       }
       informationLoaded = true;
     });
+    _loadManagedBranches();
+    _loadUserId(currentUser.uid);
+  }
+
+  Future<void> _loadUserId(String uid) async {
+    try {
+      final id = await UserIdService.ensureUserId(uid);
+      if (mounted && id != null) setState(() => userId = id);
+    } catch (_) {}
+  }
+
+  Future<void> _loadManagedBranches() async {
+    final branches = await fetchPostableBranches();
+    if (!mounted) return;
+    setState(() {
+      _managedBranches = branches;
+      _branchesLoading = false;
+    });
   }
 
   Future<void> _loadHistory(String uid) async {
@@ -128,7 +155,7 @@ class _AdminProfileState extends State<AdminProfile> {
 
     for (final type in _historyTypes) {
       try {
-        final doc = await FirebaseFirestore.instance
+        final doc = await Session.db
             .collection('users')
             .doc(uid)
             .collection('history')
@@ -177,50 +204,7 @@ class _AdminProfileState extends State<AdminProfile> {
     });
   }
 
-  void _showSettingsMenu() async {
-    final action = await showModalBottomSheet<String>(
-      context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const SizedBox(height: 8),
-            Container(
-              width: 40, height: 4,
-              decoration: BoxDecoration(
-                color: Colors.grey[300],
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            const SizedBox(height: 16),
-            ListTile(
-              leading: const Icon(Icons.logout),
-              title:   const Text('Logout'),
-              onTap:   () => Navigator.pop(context, 'logout'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.delete, color: Colors.red),
-              title: const Text('Delete Account', style: TextStyle(color: Colors.red)),
-              onTap: () => Navigator.pop(context, 'delete'),
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
-    );
-
-    if (action == 'logout') {
-      await FirebaseAuth.instance.signOut();
-      if (mounted) Navigator.pushReplacementNamed(context, '/welcome');
-    } else if (action == 'delete') {
-      await user?.delete();
-      await FirebaseFirestore.instance.collection('users').doc(user!.uid).delete();
-      if (mounted) Navigator.pushReplacementNamed(context, '/welcome');
-    }
-  }
+  void _showSettingsMenu() => showAccountSettingsSheet(context);
 
   Future<void> _saveProfile() async {
     if (user == null) return;
@@ -232,7 +216,7 @@ class _AdminProfileState extends State<AdminProfile> {
       }
       final updateData = <String, dynamic>{};
       if (newImageUrl != null) updateData['profileImageUrl'] = newImageUrl;
-      await FirebaseFirestore.instance
+      await Session.db
           .collection('users')
           .doc(user!.uid)
           .update(updateData);
@@ -251,6 +235,12 @@ class _AdminProfileState extends State<AdminProfile> {
   }
 
   Future<void> _pickImage() async {
+    if (!kPhotoUploadsEnabled) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Changing your photo is temporarily unavailable.')),
+      );
+      return;
+    }
     final picker = ImagePicker();
     final picked = await picker.pickImage(source: ImageSource.gallery, imageQuality: 80);
     if (picked != null) {
@@ -262,7 +252,7 @@ class _AdminProfileState extends State<AdminProfile> {
   Future<String?> _uploadProfileImage() async {
     if (_imageFile == null || user == null) return null;
     try {
-      final ref = FirebaseStorage.instance.ref().child(
+      final ref = Session.storage.ref().child(
         'profile_images/${user!.uid}/${DateTime.now().millisecondsSinceEpoch}.jpg',
       );
       await ref.putFile(_imageFile!);
@@ -329,6 +319,7 @@ class _AdminProfileState extends State<AdminProfile> {
           ? CustomScrollView(
         slivers: [
           SliverToBoxAdapter(child: _buildProfileHeader()),
+          SliverToBoxAdapter(child: _buildManagingSection()),
           SliverToBoxAdapter(child: _buildSectionHeader('Activity History', Icons.history)),
           SliverToBoxAdapter(child: _buildHistoryFilterBar()),
           _buildHistorySliver(filtered),
@@ -359,15 +350,12 @@ class _AdminProfileState extends State<AdminProfile> {
                 CircleAvatar(
                   radius: 46,
                   backgroundColor: Colors.white.withOpacity(0.30),
-                  child: CircleAvatar(
+                  child: PersonAvatar(
+                    imageUrl: profileImageUrl,
                     radius: 42,
-                    backgroundImage: profileImageUrl != null
-                        ? NetworkImage(profileImageUrl!) as ImageProvider
-                        : const AssetImage('assets/images/person-icon.png'),
-                    backgroundColor: Colors.white,
                   ),
                 ),
-                Positioned(
+                if (kPhotoUploadsEnabled) Positioned(
                   bottom: 2, right: 2,
                   child: Container(
                     width: 24, height: 24,
@@ -400,9 +388,23 @@ class _AdminProfileState extends State<AdminProfile> {
                 _profileChip(Icons.shield_outlined, _capitalize(role)),
                 const SizedBox(height: 6),
                 _profileChip(Icons.email_outlined, email),
+                if (userId.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  _profileChip(Icons.badge_outlined, userId),
+                ],
 
               ],
             ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.mail_outline, color: Colors.white),
+            tooltip: 'Message a user',
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (context) => const NewMessagePage()),
+              );
+            },
           ),
         ],
       ),
@@ -423,6 +425,79 @@ class _AdminProfileState extends State<AdminProfile> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildManagingSection() {
+    if (_branchesLoading) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 16),
+        child: Center(child: CircularProgressIndicator(color: kHeaderBlue)),
+      );
+    }
+    if (_managedBranches.isEmpty) return const SizedBox.shrink();
+
+    final isSuperAdmin = role == 'super_admin';
+    final branchLabel = isSuperAdmin
+        ? 'All Branches'
+        : _managedBranches.join(', ');
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: kHeaderBlue,
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              isSuperAdmin ? 'SUPER ADMIN' : 'MANAGING',
+              style: const TextStyle(
+                color: Colors.white70,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.0,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              branchLabel,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+              ),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '${_managedBranches.length} branch${_managedBranches.length == 1 ? '' : 'es'}',
+              style: const TextStyle(color: Colors.white70, fontSize: 12),
+            ),
+            const SizedBox(height: 14),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton.icon(
+                onPressed: () => showCreatePostSheet(context),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.white,
+                  foregroundColor: kHeaderBlue,
+                ),
+                icon: const Icon(Icons.add),
+                label: const Text(
+                  'Post New Event / Announcement',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 

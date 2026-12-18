@@ -1,8 +1,10 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:rmhconnect/constants.dart';
 import 'package:rmhconnect/theme.dart';
+import 'package:rmhconnect/services/account_manager.dart';
+import 'package:rmhconnect/services/auth_routing.dart';
+import 'package:rmhconnect/services/user_id_service.dart';
+import 'package:rmhconnect/services/session.dart';
 
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
@@ -41,49 +43,28 @@ TextStyle titleStyle(context){
   Future<void> init() async{
     await Future.delayed(const Duration(seconds: 3));
 
-    final user = FirebaseAuth.instance.currentUser;
+    final user = Session.auth.currentUser;
     print("-1");
     if (user != null) {
-      final userDoc = await FirebaseFirestore.instance
+      // Backfill a unique user ID for accounts created before IDs existed.
+      UserIdService.ensureUserId(user.uid).catchError((_) => null);
+      final userDoc = await Session.db
           .collection('users')
           .doc(user.uid)
           .get();
       print("0");
-      final rawRole = userDoc.data()?['role'];
-      print("1");
-      if (rawRole == null) {
-        Navigator.pushReplacementNamed(context, '/welcome');
+      if (!userDoc.exists) {
+        await Session.auth.signOut();
+        if (!mounted) return;
+        Navigator.pushReplacementNamed(context, '/login');
+        return;
       }
-      else if (rawRole is String) {
-        // Old system — role is a plain string
-        print("2");
-        if (rawRole == 'admin') {
-          Navigator.pushReplacementNamed(context, '/admin_navigation');
-        } else if (rawRole == 'super_admin') {
-          Navigator.pushReplacementNamed(context, '/super_admin_navigation');
-        } else {
-          Navigator.pushReplacementNamed(context, '/navigation_screen');
-        }
-      } else if (rawRole is Map) {
-        final Map<String, dynamic> roleMap = Map<String, dynamic>.from(rawRole);
-        print("4");
-        // Check if any value in the map is 'admin' or 'super_admin'
-        final hasSuperAdmin = roleMap.values.any((v) =>
-        v.toString() == 'super_admin');
-        final hasAdmin = roleMap.values.any((v) => v.toString() == 'admin');
-
-        if (hasSuperAdmin) {
-          Navigator.pushReplacementNamed(context, '/super_admin_navigation');
-        } else if (hasAdmin) {
-          Navigator.pushReplacementNamed(context, '/admin_navigation');
-        } else {
-          Navigator.pushReplacementNamed(context, '/navigation_screen');
-        }
-      } else {
-        Navigator.pushReplacementNamed(context, '/welcome');
-      }
+      await AccountManager.rememberCurrent(
+          name: (userDoc.data()?['name'] as String?) ?? '');
+      if (!mounted) return;
+      routeSignedInUser(context, userDoc.data());
     } else {
-      Navigator.pushReplacementNamed(context, '/welcome');
+      Navigator.pushReplacementNamed(context, '/login');
     }
   }
 

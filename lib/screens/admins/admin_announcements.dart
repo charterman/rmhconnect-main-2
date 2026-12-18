@@ -1,9 +1,11 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:rmhconnect/widgets/app_cards.dart';
 import 'package:intl/intl.dart';
 import 'package:rmhconnect/constants.dart';
-import 'package:firebase_auth/firebase_auth.dart';
+import 'package:rmhconnect/screens/admins/create_post_sheet.dart';
 import 'package:rmhconnect/theme.dart';
+import 'package:rmhconnect/services/session.dart';
 
 class AdminAnnouncements extends StatefulWidget {
   final String orgName;
@@ -14,116 +16,34 @@ class AdminAnnouncements extends StatefulWidget {
 }
 
 class _AdminAnnouncementsState extends State<AdminAnnouncements> {
-  late TextEditingController namecontrol = TextEditingController();
-  late TextEditingController descripcontrol = TextEditingController();
   late String postname = "Unknowner";
-  late Future<List<Map<String, dynamic>>> _announcementsFuture;
-  User? get user => FirebaseAuth.instance.currentUser;
-
-  @override
-  void initState() {
-    super.initState();
-    _announcementsFuture = fetchAnnouncements();
-  }
-
-
-  void _refreshAnnouncements() {
-    setState(() {
-      _announcementsFuture = fetchAnnouncements();
-    });
-  }
-
-  Future<List<Map<String, dynamic>>> fetchAnnouncements() async {
-    final orgQuery = await FirebaseFirestore.instance
+  /// This branch's announcements, newest first, kept live.
+  late final Stream<List<Map<String, dynamic>>> _announcements = Stream.fromFuture(
+    Session.db
         .collection('organizations')
         .where('name', isEqualTo: widget.orgName)
         .limit(1)
-        .get();
-
+        .get(),
+  ).asyncExpand((orgQuery) {
     if (orgQuery.docs.isEmpty) {
-      throw Exception("No organization found with name: ${widget.orgName}");
+      return Stream<List<Map<String, dynamic>>>.error(
+          Exception("No organization found with name: ${widget.orgName}"));
     }
-
-    final orgDocId = orgQuery.docs.first.id;
-
-    final announcementsSnapshot = await FirebaseFirestore.instance
+    return Session.db
         .collection('organizations')
-        .doc(orgDocId)
+        .doc(orgQuery.docs.first.id)
         .collection('announcements')
         .orderBy('timestamp', descending: true)
-        .get();
+        .snapshots()
+        .map((snap) => snap.docs.map((doc) => doc.data()).toList());
+  });
 
-    return announcementsSnapshot.docs.map((doc) => doc.data()).toList();
-  }
-
-  Future<void> _createAnnouncement(String orgName, String description, String url) async {
-    if (description.trim().isEmpty || url.trim().isEmpty) {
-      print("Description and URL cannot be empty.");
-      ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text("Description and URL cannot be empty.")
-          )
-      );
-      return; // Stop the function if either is empty
-    }
-
-    try {
-      final orgQuery = await FirebaseFirestore.instance
-          .collection('organizations')
-          .where('name', isEqualTo: orgName)
-          .limit(1)
-          .get();
-
-      if (orgQuery.docs.isEmpty) {
-        throw Exception("Organization '$orgName' not found.");
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-                content: Text("Organization '$orgName' not found.")
-            )
-        );
-      }
-
-      final orgDocId = orgQuery.docs.first.id;
-
-      final now = DateTime.now();
-      final timestamp = Timestamp.fromDate(now);
-
-      final userDoc = await FirebaseFirestore.instance
-          .collection('users')
-          .doc(user!.uid)
-          .get();
-
-      final announcementRef = await FirebaseFirestore.instance
-          .collection('organizations')
-          .doc(orgDocId)
-          .collection('announcements')
-          .add({
-        'description': description,
-        'url': url,
-        'timestamp': timestamp,
-        'postedBy': userDoc['name'] ?? "unknown",
-      });
-
-      await announcementRef.update({'id': announcementRef.id});
-      print("Announcement added successfully.");
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text("Announcement added successfully.")
-        )
-      );
-    } catch (e) {
-      print("Failed to add announcement: $e");
-      ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: const Text("Failed to add announcement.")
-          )
-      );
-    }
-  }
+  /// The list updates itself; kept for callers after create/delete.
+  void _refreshAnnouncements() {}
 
   Future<void> deleteAnnouncementByUid(String orgName, String uid) async {
     try {
-      final orgQuery = await FirebaseFirestore.instance
+      final orgQuery = await Session.db
           .collection('organizations')
           .where('name', isEqualTo: orgName)
           .limit(1)
@@ -141,7 +61,7 @@ class _AdminAnnouncementsState extends State<AdminAnnouncements> {
 
       final orgId = orgQuery.docs.first.id;
 
-      final announcementRef = FirebaseFirestore.instance
+      final announcementRef = Session.db
           .collection('organizations')
           .doc(orgId)
           .collection('announcements')
@@ -212,8 +132,8 @@ class _AdminAnnouncementsState extends State<AdminAnnouncements> {
           Text("Announcements", style: mytextmed),
           const SizedBox(height: 10),
           Expanded(
-            child: FutureBuilder<List<Map<String, dynamic>>>(
-              future: _announcementsFuture,
+            child: StreamBuilder<List<Map<String, dynamic>>>(
+              stream: _announcements,
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
                   return const Center(child: CircularProgressIndicator());
@@ -251,7 +171,7 @@ class _AdminAnnouncementsState extends State<AdminAnnouncements> {
                         child: Padding(
                           padding: const EdgeInsets.symmetric(vertical: 12.0),
                           child: ListTile(
-                            leading: Image.asset('assets/images/person-icon.png'),
+                            leading: const PersonAvatar(radius: 22),
                             title: Text(description ?? 'No description'),
                             subtitle: Column(
                               children: [
@@ -288,59 +208,12 @@ class _AdminAnnouncementsState extends State<AdminAnnouncements> {
       ),
       floatingActionButton: FloatingActionButton(
         backgroundColor: backgroundColor,
-        onPressed: () {
-          showDialog(
-            context: context,
-            builder: (BuildContext context) {
-              return AlertDialog(
-                title: const Text("Add Announcement"),
-                content: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextField(
-                      controller: descripcontrol,
-                      decoration: const InputDecoration(
-                        labelText: "Description",
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-                    Row(
-                      children: [
-                        OutlinedButton(
-                          onPressed: () {
-                            Navigator.pop(context);
-                            namecontrol.clear();
-                            descripcontrol.clear();
-                          },
-                          child: const Text("Cancel"),
-                        ),
-                        const SizedBox(width: 20),
-                        OutlinedButton(
-                          onPressed: () async {
-                            setState(() {
-                              nbname = namecontrol.text;
-                              nbloc = descripcontrol.text;
-                              namecontrol.clear();
-                              descripcontrol.clear();
-                            });
-                            await _createAnnouncement(
-                              widget.orgName,
-                              //postname,
-                              nbloc,
-                              "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTLn2vN-qAufnhM8t2e4OkZ6-m3Md6_Gk9B7g&s",
-                            );
-                            _refreshAnnouncements();
-                            Navigator.pop(context);
-                          },
-                          child: const Text("Create"),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              );
-            },
+        onPressed: () async {
+          final created = await showCreatePostSheet(
+            context,
+            initialOrgName: widget.orgName,
           );
+          if (created) _refreshAnnouncements();
         },
         child: const Icon(Icons.add, color: Colors.white,),
       ),

@@ -1,17 +1,16 @@
 import 'package:flutter/material.dart';
-import 'package:rmhconnect/constants.dart';
+import 'package:rmhconnect/widgets/app_cards.dart';
 
+/// Profile picture used on the profile headers. [pfp] is kept for existing
+/// callers; the default silhouette now comes from [PersonAvatar].
 class Profilephoto extends StatelessWidget {
   final String pfp;
-  const Profilephoto({super.key, required this.pfp});
+  final String? imageUrl;
+  final double radius;
+  const Profilephoto({super.key, required this.pfp, this.imageUrl, this.radius = 50});
 
   @override
   Widget build(BuildContext context) {
-    return CircleAvatar(
-      radius: 50,
-      // backgroundImage: NetworkImage(pfp),
-      backgroundImage: AssetImage(pfp),
-      backgroundColor: backgroundColor.withOpacity(0.2),
-    );
+    return PersonAvatar(imageUrl: imageUrl, radius: radius);
   }
 }

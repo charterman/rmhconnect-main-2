@@ -2,6 +2,10 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:rmhconnect/constants.dart';
 import 'package:flutter/material.dart';
 import 'package:rmhconnect/screens/admins/memberlist.dart';
+import 'package:rmhconnect/screens/admins/volunteer_profile_page.dart';
+import 'package:rmhconnect/services/user_id_service.dart';
+import 'package:rmhconnect/services/volunteer_service.dart';
+import 'package:rmhconnect/services/session.dart';
 
 class AdminMembers extends StatefulWidget {
   final String orgName;
@@ -24,9 +28,92 @@ class _AdminMembersState extends State<AdminMembers> {
     return 'user';
   }
 
+  Future<void> _addOfflineVolunteer() async {
+    final formKey = GlobalKey<FormState>();
+    final nameCtrl = TextEditingController();
+    final phoneCtrl = TextEditingController();
+    final emailCtrl = TextEditingController();
+    final noteCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Add offline volunteer'),
+        content: Form(
+          key: formKey,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'For volunteers without a phone or computer. They won\'t log in; admins sign them up for events.',
+                  style: TextStyle(fontSize: 13),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(labelText: 'Full name'),
+                  validator: (v) =>
+                      (v == null || v.trim().isEmpty) ? 'Enter a name' : null,
+                ),
+                const SizedBox(height: 10),
+                TextFormField(
+                  controller: phoneCtrl,
+                  keyboardType: TextInputType.phone,
+                  decoration: const InputDecoration(labelText: 'Phone (optional)'),
+                ),
+                const SizedBox(height: 10),
+                TextFormField(
+                  controller: emailCtrl,
+                  keyboardType: TextInputType.emailAddress,
+                  decoration: const InputDecoration(labelText: 'Email (optional)'),
+                ),
+                const SizedBox(height: 10),
+                TextFormField(
+                  controller: noteCtrl,
+                  maxLines: 2,
+                  decoration: const InputDecoration(labelText: 'Admin note (optional)'),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          ElevatedButton(
+            onPressed: () {
+              if (formKey.currentState!.validate()) Navigator.pop(context, true);
+            },
+            child: const Text('Create'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      final uid = await VolunteerService.createOfflineVolunteer(
+        name: nameCtrl.text,
+        orgName: widget.orgName,
+        phone: phoneCtrl.text,
+        email: emailCtrl.text,
+        note: noteCtrl.text,
+      );
+      if (!mounted) return;
+      VolunteerProfilePage.open(context, uid);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not create profile: $e')));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      floatingActionButton: FloatingActionButton.extended(
+        backgroundColor: backgroundColor,
+        onPressed: _addOfflineVolunteer,
+        icon: const Icon(Icons.person_add_alt_1, color: Colors.white),
+        label: const Text('Add offline volunteer', style: TextStyle(color: Colors.white)),
+      ),
       appBar: AppBar(
         backgroundColor: backgroundColor,
         title: Text("Members", style: titling),
@@ -34,9 +121,9 @@ class _AdminMembersState extends State<AdminMembers> {
       ),
       body: SingleChildScrollView(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(50, 20, 50, 0),
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 96),
           child: StreamBuilder<QuerySnapshot>(
-            stream: FirebaseFirestore.instance
+            stream: Session.db
                 .collection('users')
                 .where('orgs', arrayContains: widget.orgName)
                 .snapshots(),
@@ -71,7 +158,8 @@ class _AdminMembersState extends State<AdminMembers> {
                   final user = users[index];
                   final uid = user.id;
                   final org = widget.orgName;
-                  final name = user['name'] ?? 'Unknown';
+                  final data = user.data() as Map<String, dynamic>? ?? {};
+                  final name = data['name'] ?? 'Unknown';
                   final role = resolveRole(user);
 
                   return memberlist(
@@ -80,6 +168,9 @@ class _AdminMembersState extends State<AdminMembers> {
                     uid: uid,
                     role: role,
                     pfp: "assets/images/person-icon.png",
+                    volunteerId: (data[UserIdService.field] as String?) ?? '',
+                    redFlag: data['redFlag'] == true,
+                    isOffline: data['isDummy'] == true,
                   );
                 },
               );

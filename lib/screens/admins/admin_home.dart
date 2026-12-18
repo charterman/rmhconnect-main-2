@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:rmhconnect/constants.dart';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:rmhconnect/services/session.dart';
+import 'package:rmhconnect/services/volunteer_service.dart';
 
 class AdminHome extends StatefulWidget {
   const AdminHome({super.key});
@@ -22,12 +26,11 @@ class _AdminHomeState extends State<AdminHome>
 
   // Data
   List<Map<String, dynamic>> _allEvents = [];
-  List<String> _signedUpEventIds = [];
   List<String> _adminOrgs = []; // orgs where this user's role value == 'admin'
   bool _isLoading = true;
 
-  final FirebaseFirestore _db = FirebaseFirestore.instance;
-  final FirebaseAuth _auth = FirebaseAuth.instance;
+  final FirebaseFirestore _db = Session.db;
+  final FirebaseAuth _auth = Session.auth;
 
   @override
   void initState() {
@@ -41,6 +44,7 @@ class _AdminHomeState extends State<AdminHome>
 
   @override
   void dispose() {
+    _cancelListeners();
     _tabController.dispose();
     _searchController.dispose();
     super.dispose();
@@ -48,71 +52,185 @@ class _AdminHomeState extends State<AdminHome>
 
   // ── Data Loading ─────────────────────────────────────────────────────────────
 
+  // Live listeners: the user's role, the branch list, and each visible
+  // branch's events, so sign-ups, hosts and new events show up at once.
+  final List<StreamSubscription> _subs = [];
+  final Map<String, StreamSubscription> _orgSubs = {}; // key: orgId
+  final Map<String, List<Map<String, dynamic>>> _eventsByOrgId = {};
+  dynamic _role;
+  bool _roleLoaded = false;
+  bool _orgsLoaded = false;
+  Map<String, String> _orgIdByName = {};
+
+  void _cancelListeners() {
+    for (final s in [..._subs, ..._orgSubs.values]) {
+      s.cancel();
+    }
+    _subs.clear();
+    _orgSubs.clear();
+    _eventsByOrgId.clear();
+  }
+
+  /// (Re)starts the live listeners. Also used by pull-to-refresh.
   Future<void> _loadAdminDataAndEvents() async {
+    final uid = _auth.currentUser?.uid;
+    if (uid == null) {
+      setState(() => _isLoading = false);
+      return;
+    }
+    _cancelListeners();
+    _roleLoaded = false;
+    _orgsLoaded = false;
     setState(() => _isLoading = true);
-    try {
-      final uid = _auth.currentUser?.uid;
-      if (uid == null) return;
 
-      // 1. Read users/{uid} → 'role' field
-      //    'role' is a map: { orgName: 'admin' | 'user', ... }
-      //    We only want orgs where the value is 'admin'.
-      final userDoc = await _db.collection('users').doc(uid).get();
-      final userData = userDoc.data() ?? {};
+    _subs.add(_db.collection('users').doc(uid).snapshots().listen((snap) {
+      _role = snap.data()?['role'];
+      _roleLoaded = true;
+      _syncBranches();
+    }, onError: _onLoadError));
 
-      final Map<String, dynamic> roleMap =
-      Map<String, dynamic>.from(userData['role'] ?? {});
+    _subs.add(_db.collection('organizations').snapshots().listen((snap) {
+      _orgIdByName = {
+        for (final d in snap.docs)
+          if (d.data()['name'] is String) d.data()['name'] as String: d.id,
+      };
+      _orgsLoaded = true;
+      _syncBranches();
+    }, onError: _onLoadError));
+  }
 
-      // Keep only orgs where this user is an admin
-      _adminOrgs = roleMap.entries
+  void _onLoadError(Object e) {
+    debugPrint('Error loading admin events: $e');
+    if (mounted) setState(() => _isLoading = false);
+  }
+
+  /// Works out which branches to show (every branch for a super admin, else
+  /// the branches this user admins) and listens to each one's events.
+  void _syncBranches() {
+    if (!_roleLoaded || !_orgsLoaded || !mounted) return;
+    final role = _role;
+    final isSuperAdmin = role == 'super_admin' ||
+        (role is Map && role.values.any((v) => v.toString() == 'super_admin'));
+    if (isSuperAdmin) {
+      _adminOrgs = _orgIdByName.keys.toList()..sort();
+    } else if (role is Map) {
+      _adminOrgs = role.entries
           .where((e) => e.value.toString().toLowerCase() == 'admin')
-          .map((e) => e.key)
-          .toList();
+          .map((e) => e.key.toString())
+          .where(_orgIdByName.containsKey)
+          .toList()
+        ..sort();
+    } else {
+      _adminOrgs = [];
+    }
 
-      // 2. Pull existing sign-ups for this user
-      final signupSnap = await _db
-          .collection('eventSignups')
-          .where('adminId', isEqualTo: uid)
-          .get();
-      _signedUpEventIds =
-          signupSnap.docs.map((d) => d.data()['eventId'] as String).toList();
-
-      // 3. Fetch all events for every org this user admins
-      //    Events are stored under events/{orgName}/orgEvents (subcollection)
-      //    OR as a top-level collection filtered by 'org' field — adjust as needed.
-      final List<Map<String, dynamic>> events = [];
-
-      for (final org in _adminOrgs) {
-        final snap = await _db
-            .collection('events')
-            .where('org', isEqualTo: org)
-            .get();
-
-        for (final doc in snap.docs) {
+    final wanted = {for (final org in _adminOrgs) _orgIdByName[org]!: org};
+    for (final orgId in _orgSubs.keys.toList()) {
+      if (!wanted.containsKey(orgId)) {
+        _orgSubs.remove(orgId)?.cancel();
+        _eventsByOrgId.remove(orgId);
+      }
+    }
+    for (final entry in wanted.entries) {
+      if (_orgSubs.containsKey(entry.key)) continue;
+      final orgId = entry.key;
+      _orgSubs[orgId] = _db
+          .collection('organizations')
+          .doc(orgId)
+          .collection('activities')
+          .snapshots()
+          .listen((snap) {
+        final org = wanted[orgId] ??
+            _orgIdByName.entries
+                .firstWhere((e) => e.value == orgId,
+                    orElse: () => const MapEntry('', ''))
+                .key;
+        _eventsByOrgId[orgId] = snap.docs.map((doc) {
           final data = Map<String, dynamic>.from(doc.data());
           data['id'] = doc.id;
-          data['org'] = org; // ensure org tag is always present
-          events.add(data);
-        }
-      }
-
-      // Deduplicate by event id (in case an event appears under multiple orgs)
-      final seen = <String>{};
-      final uniqueEvents = events.where((e) => seen.add(e['id'] as String)).toList();
-
-      // Sort ascending by date
-      uniqueEvents.sort((a, b) =>
-          _toDateTime(a['date']).compareTo(_toDateTime(b['date'])));
-
-      setState(() {
-        _allEvents = uniqueEvents;
-        _availableOrgs = ['All Orgs', ..._adminOrgs];
-        _isLoading = false;
-      });
-    } catch (e) {
-      debugPrint('Error loading admin events: $e');
-      setState(() => _isLoading = false);
+          data['org'] = org;
+          data['orgId'] = orgId;
+          data['date'] ??= data['dateTime'];
+          return data;
+        }).toList();
+        _rebuildEvents();
+      }, onError: _onLoadError);
     }
+    _rebuildEvents();
+  }
+
+  void _rebuildEvents() {
+    if (!mounted) return;
+    final events = <Map<String, dynamic>>[
+      for (final org in _adminOrgs)
+        ...?_eventsByOrgId[_orgIdByName[org]],
+    ];
+    final merged = _mergeMultiBranchCopies(events)
+      ..sort(
+        (a, b) => _toDateTime(a['date']).compareTo(_toDateTime(b['date'])),
+      );
+    final allLoaded = _adminOrgs.every(
+        (org) => _eventsByOrgId.containsKey(_orgIdByName[org]));
+    setState(() {
+      _allEvents = merged;
+      _availableOrgs = ['All Orgs', ..._adminOrgs];
+      if (!_availableOrgs.contains(_selectedOrg)) _selectedOrg = 'All Orgs';
+      _isLoading = !allLoaded;
+    });
+  }
+
+  /// A post sent to several branches is stored once per branch. Shows it as
+  /// one card: copies share a `postGroupId` (newer posts) or, for older
+  /// posts, the same title, start time and description. Each card gets
+  /// `copies` (org, orgId, id per branch) and `orgs` (branch names).
+  List<Map<String, dynamic>> _mergeMultiBranchCopies(
+    List<Map<String, dynamic>> events,
+  ) {
+    String keyOf(Map<String, dynamic> e) {
+      final group = e['postGroupId'];
+      if (group is String && group.isNotEmpty) return 'g:$group';
+      final start = e['dateTime'];
+      final startKey =
+          start is Timestamp ? start.millisecondsSinceEpoch : start.toString();
+      return 'm:${e['title']}|$startKey|${e['description']}';
+    }
+
+    final merged = <Map<String, dynamic>>[];
+    final open = <String, Map<String, dynamic>>{};
+    for (final e in events) {
+      final copy = {'org': e['org'], 'orgId': e['orgId'], 'id': e['id']};
+      final key = keyOf(e);
+      final card = open[key];
+      // Two matching events in the same branch are separate events.
+      if (card != null && !(card['orgs'] as List).contains(e['org'])) {
+        (card['copies'] as List).add(copy);
+        (card['orgs'] as List).add(e['org']);
+        // Show everyone hosting any branch's copy.
+        if (e['hosts'] is Map) {
+          card['hosts'] = {
+            ...Map<String, dynamic>.from(card['hosts'] ?? {}),
+            ...Map<String, dynamic>.from(e['hosts'] as Map),
+          };
+        }
+        continue;
+      }
+      final newCard = Map<String, dynamic>.from(e)
+        ..['copies'] = [copy]
+        ..['orgs'] = [e['org']];
+      open[key] = newCard;
+      merged.add(newCard);
+    }
+    return merged;
+  }
+
+  /// Opens the event's details. The details page gathers every branch the
+  /// post is in, so there is no branch to pick.
+  Future<void> _openEventDetails(Map<String, dynamic> event) async {
+    await Navigator.pushNamed(
+      context,
+      '/admin_view_events',
+      arguments: {'orgid': event['org'], 'eventid': event['id']},
+    );
   }
 
   DateTime _toDateTime(dynamic value) {
@@ -123,41 +241,26 @@ class _AdminHomeState extends State<AdminHome>
 
   // ── Sign-up Logic ─────────────────────────────────────────────────────────────
 
-  Future<void> _toggleSignup(Map<String, dynamic> event) async {
-    final uid = _auth.currentUser?.uid;
-    if (uid == null) return;
-    final eventId = event['id'] as String;
-    final isSignedUp = _signedUpEventIds.contains(eventId);
-
+  /// Hosts (or stops hosting) the event on every branch it was posted to,
+  /// including branches this admin doesn't manage.
+  Future<void> _toggleHosting(Map<String, dynamic> event) async {
+    final hosting = _isHosting(event);
+    final title = event['name'] ?? event['title'];
     try {
-      if (isSignedUp) {
-        // Remove signup
-        final snap = await _db
-            .collection('eventSignups')
-            .where('adminId', isEqualTo: uid)
-            .where('eventId', isEqualTo: eventId)
-            .get();
-        for (final doc in snap.docs) {
-          await doc.reference.delete();
-        }
-        setState(() => _signedUpEventIds.remove(eventId));
-        _showSnack('Removed from "${event['name'] ?? event['title']}"');
-      } else {
-        // Add signup
-        await _db.collection('eventSignups').add({
-          'adminId': uid,
-          'eventId': eventId,
-          'org': event['org'],
-          'signedUpAt': FieldValue.serverTimestamp(),
-        });
-        setState(() => _signedUpEventIds.add(eventId));
-        _showSnack('Signed up for "${event['name'] ?? event['title']}"');
-      }
+      await VolunteerService.setHostingEverywhere(
+          event['orgId'] as String, event['id'] as String, !hosting);
+      _showSnack(hosting
+          ? 'You are no longer hosting "$title"'
+          : 'You are hosting "$title" in every branch it was posted to');
     } catch (e) {
-      debugPrint('Sign-up error: $e');
+      debugPrint('Hosting error: $e');
       _showSnack('Something went wrong. Please try again.', isError: true);
     }
   }
+
+  /// True if the signed-in admin hosts this event (merged cards carry every
+  /// branch's hosts in `hosts`).
+  bool _isHosting(Map<String, dynamic> event) => VolunteerService.isHost(event);
 
   void _showSnack(String msg, {bool isError = false}) {
     ScaffoldMessenger.of(context).showSnackBar(
@@ -179,21 +282,23 @@ class _AdminHomeState extends State<AdminHome>
   }
 
   List<Map<String, dynamic>> _applySearchAndRole(
-      List<Map<String, dynamic>> events) {
+    List<Map<String, dynamic>> events,
+  ) {
     return events.where((e) {
-      final name =
-      (e['name'] ?? e['title'] ?? '').toString().toLowerCase();
+      final name = (e['name'] ?? e['title'] ?? '').toString().toLowerCase();
       final desc =
-      (e['description'] ?? e['desc'] ?? '').toString().toLowerCase();
-      final org = (e['org'] ?? '').toString();
+          (e['description'] ?? e['desc'] ?? '').toString().toLowerCase();
+      final orgs = List<String>.from(
+        (e['orgs'] ?? [e['org'] ?? '']).map((o) => o.toString()),
+      );
 
-      final matchesSearch = _searchQuery.isEmpty ||
+      final matchesSearch =
+          _searchQuery.isEmpty ||
           name.contains(_searchQuery) ||
           desc.contains(_searchQuery) ||
-          org.toLowerCase().contains(_searchQuery);
+          orgs.any((o) => o.toLowerCase().contains(_searchQuery));
 
-      final matchesOrg =
-          _selectedOrg == 'All Orgs' || org == _selectedOrg;
+      final matchesOrg = _selectedOrg == 'All Orgs' || orgs.contains(_selectedOrg);
 
       return matchesSearch && matchesOrg;
     }).toList();
@@ -202,18 +307,20 @@ class _AdminHomeState extends State<AdminHome>
   List<Map<String, dynamic>> get _upcomingFiltered {
     final now = DateTime.now();
     final cutoff = now.add(const Duration(days: 21));
-    final base = _allEvents.where((e) {
-      final d = _toDateTime(e['date']);
-      return d.isAfter(now) && d.isBefore(cutoff);
-    }).toList();
+    final base =
+        _allEvents.where((e) {
+          final d = _toDateTime(e['date']);
+          return d.isAfter(now) && d.isBefore(cutoff);
+        }).toList();
     return _applySearchAndRole(base);
   }
 
   List<Map<String, dynamic>> get _laterFiltered {
     final cutoff = DateTime.now().add(const Duration(days: 21));
-    final base = _allEvents
-        .where((e) => _toDateTime(e['date']).isAfter(cutoff))
-        .toList();
+    final base =
+        _allEvents
+            .where((e) => _toDateTime(e['date']).isAfter(cutoff))
+            .toList();
     return _applySearchAndRole(base);
   }
 
@@ -235,8 +342,10 @@ class _AdminHomeState extends State<AdminHome>
           indicatorColor: Colors.white,
           labelColor: Colors.white,
           unselectedLabelColor: Colors.white60,
-          labelStyle:
-          const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+          labelStyle: const TextStyle(
+            fontWeight: FontWeight.bold,
+            fontSize: 13,
+          ),
           tabs: const [
             Tab(text: "Upcoming"),
             Tab(text: "Future"),
@@ -244,34 +353,34 @@ class _AdminHomeState extends State<AdminHome>
           ],
         ),
       ),
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : Column(
-        children: [
-          _buildSearchAndFilter(),
-          Expanded(
-            child: TabBarView(
-              controller: _tabController,
-              children: [
-                _buildEventList(
-                  _upcomingFiltered,
-                  emptyMessage:
-                  'No upcoming events in the next 3 weeks.',
-                ),
-                _buildEventList(
-                  _laterFiltered,
-                  emptyMessage:
-                  'No events scheduled beyond 3 weeks.',
-                ),
-                _buildEventList(
-                  _allFiltered,
-                  emptyMessage: 'No future events found.',
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
+      body:
+          _isLoading
+              ? const Center(child: CircularProgressIndicator())
+              : Column(
+                children: [
+                  _buildSearchAndFilter(),
+                  Expanded(
+                    child: TabBarView(
+                      controller: _tabController,
+                      children: [
+                        _buildEventList(
+                          _upcomingFiltered,
+                          emptyMessage:
+                              'No upcoming events in the next 3 weeks.',
+                        ),
+                        _buildEventList(
+                          _laterFiltered,
+                          emptyMessage: 'No events scheduled beyond 3 weeks.',
+                        ),
+                        _buildEventList(
+                          _allFiltered,
+                          emptyMessage: 'No future events found.',
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
     );
   }
 
@@ -287,21 +396,24 @@ class _AdminHomeState extends State<AdminHome>
             decoration: InputDecoration(
               hintText: 'Search events...',
               prefixIcon: const Icon(Icons.search),
-              suffixIcon: _searchQuery.isNotEmpty
-                  ? IconButton(
-                icon: const Icon(Icons.clear),
-                onPressed: () {
-                  _searchController.clear();
-                  setState(() => _searchQuery = '');
-                },
-              )
-                  : null,
+              suffixIcon:
+                  _searchQuery.isNotEmpty
+                      ? IconButton(
+                        icon: const Icon(Icons.clear),
+                        onPressed: () {
+                          _searchController.clear();
+                          setState(() => _searchQuery = '');
+                        },
+                      )
+                      : null,
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
                 borderSide: BorderSide(color: Colors.grey.shade300),
               ),
-              contentPadding:
-              const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+              contentPadding: const EdgeInsets.symmetric(
+                vertical: 10,
+                horizontal: 12,
+              ),
               filled: true,
               fillColor: Colors.white,
             ),
@@ -320,14 +432,11 @@ class _AdminHomeState extends State<AdminHome>
                 return ChoiceChip(
                   label: Text(org),
                   selected: selected,
-                  onSelected: (_) =>
-                      setState(() => _selectedOrg = org),
+                  onSelected: (_) => setState(() => _selectedOrg = org),
                   selectedColor: backgroundColor,
                   labelStyle: TextStyle(
                     color: selected ? Colors.white : Colors.black87,
-                    fontWeight: selected
-                        ? FontWeight.bold
-                        : FontWeight.normal,
+                    fontWeight: selected ? FontWeight.bold : FontWeight.normal,
                   ),
                 );
               },
@@ -339,9 +448,9 @@ class _AdminHomeState extends State<AdminHome>
   }
 
   Widget _buildEventList(
-      List<Map<String, dynamic>> events, {
-        required String emptyMessage,
-      }) {
+    List<Map<String, dynamic>> events, {
+    required String emptyMessage,
+  }) {
     if (events.isEmpty) {
       return Center(
         child: Padding(
@@ -373,13 +482,18 @@ class _AdminHomeState extends State<AdminHome>
   }
 
   Widget _buildEventCard(Map<String, dynamic> event) {
-    final eventId = event['id'] as String;
-    final isSignedUp = _signedUpEventIds.contains(eventId);
+    final isSignedUp = _isHosting(event);
+    final hostedBy = VolunteerService.hostedByLine(event);
     final eventName =
-    (event['name'] ?? event['title'] ?? 'Unnamed Event').toString();
+        (event['name'] ?? event['title'] ?? 'Unnamed Event').toString();
     final description =
-    (event['description'] ?? event['desc'] ?? '').toString();
-    final org = (event['org'] ?? '').toString();
+        (event['description'] ?? event['desc'] ?? '').toString();
+    final orgs = List<String>.from(
+      (event['orgs'] ?? [event['org'] ?? '']).map((o) => o.toString()),
+    );
+    final org = orgs.length <= 1
+        ? (orgs.isEmpty ? '' : orgs.first)
+        : '${orgs.first} +${orgs.length - 1}';
     final date = _toDateTime(event['date']);
     final now = DateTime.now();
     final daysUntil = date.difference(now).inDays;
@@ -392,8 +506,10 @@ class _AdminHomeState extends State<AdminHome>
     } else if (daysUntil < 7) {
       dateLabel = 'In $daysUntil days';
     } else {
-      dateLabel =
-      '${date.month}/${date.day}/${date.year}';
+      dateLabel = '${date.month}/${date.day}/${date.year}';
+    }
+    if (event['dateTime'] is Timestamp) {
+      dateLabel += ' · ${EventTime.timeRange(date, EventTime.endOf(event))}';
     }
 
     return Card(
@@ -402,7 +518,8 @@ class _AdminHomeState extends State<AdminHome>
       elevation: 2,
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
-        onTap: () => _toggleSignup(event),
+        // Same event details page admins open from their branch's Events.
+        onTap: () => _openEventDetails(event),
         child: Padding(
           padding: const EdgeInsets.all(14),
           child: Row(
@@ -428,10 +545,7 @@ class _AdminHomeState extends State<AdminHome>
                     ),
                     Text(
                       _monthAbbr(date.month),
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: backgroundColor,
-                      ),
+                      style: TextStyle(fontSize: 12, color: backgroundColor),
                     ),
                   ],
                 ),
@@ -456,7 +570,31 @@ class _AdminHomeState extends State<AdminHome>
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                            fontSize: 13, color: Colors.grey.shade600),
+                          fontSize: 13,
+                          color: Colors.grey.shade600,
+                        ),
+                      ),
+                    ],
+                    if (hostedBy.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          Icon(Icons.star_outline,
+                              size: 13, color: backgroundColor),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Text(
+                              hostedBy,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: backgroundColor,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                     const SizedBox(height: 6),
@@ -479,23 +617,27 @@ class _AdminHomeState extends State<AdminHome>
               const SizedBox(width: 8),
               // Sign-up icon
               Tooltip(
-                message: isSignedUp ? 'Cancel sign-up' : 'Sign up',
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  padding: const EdgeInsets.all(6),
-                  decoration: BoxDecoration(
-                    color: isSignedUp
-                        ? Colors.green.shade50
-                        : Colors.grey.shade100,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
-                    isSignedUp
-                        ? Icons.check_circle
-                        : Icons.add_circle_outline,
-                    color:
-                    isSignedUp ? Colors.green : Colors.grey.shade500,
-                    size: 26,
+                message: isSignedUp ? 'Stop hosting' : 'Host this event',
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => _toggleHosting(event),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 200),
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color:
+                          isSignedUp
+                              ? Colors.green.shade50
+                              : Colors.grey.shade100,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      isSignedUp
+                          ? Icons.check_circle
+                          : Icons.add_circle_outline,
+                      color: isSignedUp ? Colors.green : Colors.grey.shade500,
+                      size: 26,
+                    ),
                   ),
                 ),
               ),
@@ -519,10 +661,7 @@ class _AdminHomeState extends State<AdminHome>
         children: [
           Icon(icon, size: 11, color: backgroundColor),
           const SizedBox(width: 3),
-          Text(
-            label,
-            style: TextStyle(fontSize: 11, color: backgroundColor),
-          ),
+          Text(label, style: TextStyle(fontSize: 11, color: backgroundColor)),
         ],
       ),
     );
@@ -530,8 +669,18 @@ class _AdminHomeState extends State<AdminHome>
 
   String _monthAbbr(int month) {
     const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
     ];
     return months[month - 1];
   }

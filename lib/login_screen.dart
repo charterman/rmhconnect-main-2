@@ -1,10 +1,17 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:rmhconnect/constants.dart';
+import 'package:rmhconnect/services/account_manager.dart';
+import 'package:rmhconnect/services/auth_routing.dart';
+import 'package:rmhconnect/services/user_id_service.dart';
+import 'package:rmhconnect/services/session.dart';
 
 class LoginPage extends StatefulWidget {
-  const LoginPage({super.key});
+  /// Pre-fills the email (used when switching to a saved profile).
+  final String? initialEmail;
+  /// Optional message shown above the form.
+  final String? notice;
+  const LoginPage({super.key, this.initialEmail, this.notice});
 
   @override
   State<LoginPage> createState() => _LoginPageState();
@@ -18,6 +25,36 @@ class _LoginPageState extends State<LoginPage> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   final _confirmPasswordController = TextEditingController();
+
+  /// Plain-language login errors (with Firebase's code for troubleshooting).
+  String _loginErrorMessage(FirebaseAuthException e) {
+    switch (e.code) {
+      case 'invalid-credential':
+      case 'wrong-password':
+      case 'user-not-found':
+      case 'INVALID_LOGIN_CREDENTIALS':
+        return 'Wrong email or password, or this account no longer exists. (${e.code})';
+      case 'user-disabled':
+        return 'This account has been turned off by an administrator. (${e.code})';
+      case 'too-many-requests':
+        return 'Too many attempts. Wait a few minutes, or reset the password. (${e.code})';
+      case 'invalid-email':
+        return 'That email address is not valid. (${e.code})';
+      case 'network-request-failed':
+        return 'No internet connection. (${e.code})';
+      default:
+        return '${e.message ?? 'Could not log in.'} (${e.code})';
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialEmail != null) {
+      email = widget.initialEmail!;
+      _emailController.text = email;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -39,16 +76,16 @@ class _LoginPageState extends State<LoginPage> {
                       padding: const EdgeInsets.fromLTRB(0,0,0,0),
                       child: Image.asset("assets/images/logoclear.png", height: 450),
                     ),
+                    if (widget.notice != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Text(widget.notice!, textAlign: TextAlign.center, style: const TextStyle(fontSize: 16)),
+                      ),
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 0.0),
                       child: TextFormField(
                         controller: _emailController,
                         decoration: const InputDecoration(
-                          // focusBorder: OutlineInputBorder(
-                          //   borderSide: BorderSide(
-                          //     color: Colors.green
-                          //   )
-                          // ),
                           labelText: 'Email',
                         ),
                         validator: (String? email) {
@@ -87,52 +124,29 @@ class _LoginPageState extends State<LoginPage> {
                             setState(() { error = ''; });
                             if (_formKey.currentState!.validate()) {
                               try {
-                                final credential = await FirebaseAuth.instance.signInWithEmailAndPassword(
+                                final credential = await Session.signInAuth.signInWithEmailAndPassword(
                                   email: email,
                                   password: password,
                                 );
-                                final user = await FirebaseFirestore.instance.collection('users').doc(credential.user!.uid).get();
-                                final role = user.data()?['role'] ?? 'user';
-                                if (user != null) {
-                                  final userDoc = await FirebaseFirestore.instance
-                                      .collection('users')
-                                      .doc(user.id)
-                                      .get();
-
-                                  final rawRole = userDoc.data()?['role'];
-
-                                  if (rawRole == null) {
-                                    Navigator.pushReplacementNamed(context, '/welcome');
-                                  } else if (rawRole is String) {
-                                    // Old system — role is a plain string
-                                    if (rawRole == 'admin') {
-                                      Navigator.pushReplacementNamed(context, '/admin_navigation');
-                                    } else if (rawRole == 'super_admin') {
-                                      Navigator.pushReplacementNamed(context, '/super_admin_navigation');
-                                    } else {
-                                      Navigator.pushReplacementNamed(context, '/navigation_screen');
-                                    }
-                                  } else if (rawRole is Map) {
-                                    final Map<String, dynamic> roleMap = Map<String, dynamic>.from(rawRole);
-
-                                    // Check if any value in the map is 'admin' or 'super_admin'
-                                    final hasSuperAdmin = roleMap.values.any((v) =>
-                                    v.toString() == 'super_admin');
-                                    final hasAdmin = roleMap.values.any((v) => v.toString() == 'admin');
-                                    print(hasAdmin);
-                                    if (hasSuperAdmin) {
-                                      Navigator.pushReplacementNamed(context, '/super_admin_navigation');
-                                    } else if (hasAdmin) {
-                                      Navigator.pushReplacementNamed(context, '/admin_navigation');
-                                      print("admin");
-                                    } else {
-                                      Navigator.pushReplacementNamed(context, '/navigation_screen');
-                                      print("no admin here");
-                                    }
-                                  } else {
-                                    Navigator.pushReplacementNamed(context, '/welcome');
-                                  }
+                                final userDoc = await Session.signInDb.collection('users').doc(credential.user!.uid).get();
+                                if (!userDoc.exists) {
+                                  // The login exists but its profile record was deleted.
+                                  await Session.signInAuth.signOut();
+                                  setState(() {
+                                    error = 'This login works, but its profile was deleted from the database, so the app has nothing to open. An admin needs to restore the profile, or you can sign up again with a different email.';
+                                  });
+                                  return;
                                 }
+                                // Make this the profile in use and add it to the profile list.
+                                await AccountManager.finishSignIn(
+                                  name: (userDoc.data()?['name'] as String?) ?? '',
+                                );
+                                // Backfill a unique user ID for accounts created before IDs existed.
+                                UserIdService.ensureUserId(credential.user!.uid).catchError((_) => null);
+                                if (!context.mounted) return;
+                                routeSignedInUser(context, userDoc.data());
+                              } on FirebaseAuthException catch (e) {
+                                setState(() { error = _loginErrorMessage(e); });
                               } catch (e) {
                                 setState(() { error = e.toString(); });
                               }
