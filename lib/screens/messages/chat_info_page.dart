@@ -156,11 +156,120 @@ class ChatInfoPage extends StatelessWidget {
                       .toList(),
                 ),
               ),
+              if (isGroup && myStatus == 'accepted') ...[
+                const SizedBox(height: 28),
+                if (createdBy == myUid)
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: CharityConnectTheme.errorColor,
+                      side: const BorderSide(color: CharityConnectTheme.errorColor),
+                      minimumSize: const Size.fromHeight(48),
+                    ),
+                    onPressed: () => _deleteGroup(context, chatRef, title),
+                    icon: const Icon(Icons.delete_outline),
+                    label: const Text('Delete group chat'),
+                  )
+                else
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: CharityConnectTheme.errorColor,
+                      minimumSize: const Size.fromHeight(48),
+                    ),
+                    onPressed: () => _leaveGroup(context, chatRef, title, myUid),
+                    icon: const Icon(Icons.logout),
+                    label: const Text('Leave group'),
+                  ),
+              ],
             ],
           );
         },
       ),
     );
+  }
+
+  /// Back to the Messages list (closes this page and the chat under it).
+  void _backToMessages(BuildContext context) =>
+      Navigator.of(context).popUntil((route) => route.isFirst);
+
+  void _snack(BuildContext context, String msg) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+
+  Future<bool> _confirm(BuildContext context,
+      {required String title, required String body, required String action}) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: Text(body),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+                backgroundColor: CharityConnectTheme.errorColor),
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(action),
+          ),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
+  /// Creator only: deletes every message, then the chat, for everyone.
+  Future<void> _deleteGroup(BuildContext context,
+      DocumentReference<Map<String, dynamic>> chatRef, String title) async {
+    final ok = await _confirm(
+      context,
+      title: 'Delete "$title"?',
+      body: 'This deletes the group and all of its messages for everyone. It can\'t be undone.',
+      action: 'Delete',
+    );
+    if (!ok || !context.mounted) return;
+    try {
+      // Firestore doesn't delete a document's messages with it, so remove
+      // them first, in batches of up to 400.
+      while (true) {
+        final page = await chatRef.collection('messages').limit(400).get();
+        if (page.docs.isEmpty) break;
+        final batch = Session.db.batch();
+        for (final d in page.docs) {
+          batch.delete(d.reference);
+        }
+        await batch.commit();
+      }
+      await chatRef.delete();
+      if (!context.mounted) return;
+      _snack(context, 'Deleted "$title"');
+      _backToMessages(context);
+    } catch (e) {
+      if (context.mounted) _snack(context, 'Could not delete the group: $e');
+    }
+  }
+
+  /// Members: removes the signed-in user from the group.
+  Future<void> _leaveGroup(BuildContext context,
+      DocumentReference<Map<String, dynamic>> chatRef, String title, String? myUid) async {
+    if (myUid == null) return;
+    final ok = await _confirm(
+      context,
+      title: 'Leave "$title"?',
+      body: 'You will stop getting its messages, and it will disappear from your chat list.',
+      action: 'Leave',
+    );
+    if (!ok || !context.mounted) return;
+    try {
+      await chatRef.update({
+        'participants': FieldValue.arrayRemove([myUid]),
+        'statuses.$myUid': FieldValue.delete(),
+      });
+      if (!context.mounted) return;
+      _snack(context, 'You left "$title"');
+      _backToMessages(context);
+    } catch (e) {
+      if (context.mounted) _snack(context, 'Could not leave the group: $e');
+    }
   }
 }
 

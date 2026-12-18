@@ -148,6 +148,17 @@ class MessagesTab extends StatelessWidget {
                 final data = doc.data();
                 final title = _titleFor(data, myUid);
                 final lastMessage = (data['lastMessage'] ?? '').toString();
+                // Who sent the latest message: "You" or their first name.
+                final lastSenderId = data['lastMessageSenderId']?.toString();
+                final chatNames = Map<String, dynamic>.from(data['participantNames'] ?? {});
+                final lastSenderName = (chatNames[lastSenderId] ?? '').toString().trim();
+                final senderPrefix = lastSenderId == null || lastMessage.isEmpty
+                    ? ''
+                    : lastSenderId == myUid
+                        ? 'You: '
+                        : lastSenderName.isNotEmpty
+                            ? '${lastSenderName.split(' ').first}: '
+                            : '';
                 return ListTile(
                   leading: GestureDetector(
                     onTap: () => ChatInfoPage.open(context, doc.id),
@@ -161,7 +172,7 @@ class MessagesTab extends StatelessWidget {
                   ),
                   title: Text(title),
                   subtitle: Text(
-                    lastMessage.isNotEmpty ? lastMessage : 'Say hello!',
+                    lastMessage.isNotEmpty ? '$senderPrefix$lastMessage' : 'Say hello!',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
