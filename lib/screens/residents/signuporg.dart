@@ -85,7 +85,7 @@ class _SignuporgState extends State<Signuporg> {
             expandedHeight: 220,
             leading: const ImageBackButton(),
             flexibleSpace: FlexibleSpaceBar(
-              background: Image.network(widget.photor, fit: BoxFit.cover),
+              background: HeaderImage(url: widget.photor, fallbackText: initialsOf(widget.namee)),
             ),
           ),
           SliverToBoxAdapter(

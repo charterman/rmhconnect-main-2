@@ -79,22 +79,77 @@ class CardBadge extends StatelessWidget {
   }
 }
 
-Widget _cardImageHeader({String? imageUrl, IconData fallbackIcon = Icons.groups}) {
-  if (imageUrl != null && imageUrl.isNotEmpty) {
+/// Up to two capital letters for a name, from its first and last word so
+/// branches of the same organization stay distinct:
+/// "Family House – Downtown" -> "FD", "testBranch" -> "TB",
+/// "Meals from the Heart" -> "MH" (small words skipped), "Supercuts" -> "S".
+String initialsOf(String name) {
+  const skip = {'of', 'the', 'and', 'for', 'from', 'a', 'an', 'at', 'in', 'on'};
+  final words = name
+      .trim()
+      // split camelCase ("testBranch" -> "test Branch")
+      .replaceAllMapped(RegExp(r'([a-z])([A-Z])'), (m) => '${m[1]} ${m[2]}')
+      .split(RegExp(r'[\s_\-]+'))
+      .where((w) => w.isNotEmpty && RegExp(r'[A-Za-z0-9]').hasMatch(w))
+      .toList();
+  final main = words.where((w) => !skip.contains(w.toLowerCase())).toList();
+  final use = main.isNotEmpty ? main : words;
+  if (use.isEmpty) return '';
+  final picked = use.length == 1 ? [use.first] : [use.first, use.last];
+  return picked.map((w) => w.characters.first.toUpperCase()).join();
+}
+
+Widget _cardImageHeader({
+  String? imageUrl,
+  IconData fallbackIcon = Icons.groups,
+  String? fallbackText,
+}) {
+  Widget placeholder() => _gradientPlaceholder(fallbackIcon, text: fallbackText);
+  if (HeaderImage.isUsable(imageUrl)) {
     return Image.network(
-      imageUrl,
+      imageUrl!,
       height: 140,
       width: double.infinity,
       fit: BoxFit.cover,
-      errorBuilder: (context, error, stack) => _gradientPlaceholder(fallbackIcon),
+      errorBuilder: (context, error, stack) => placeholder(),
     );
   }
-  return _gradientPlaceholder(fallbackIcon);
+  return placeholder();
 }
 
-Widget _gradientPlaceholder(IconData icon) {
+/// Full-size header picture for a page's app bar. Falls back to the brand
+/// gradient when there is no picture, the link is not a web address, or it
+/// fails to load (instead of Flutter's red error box).
+class HeaderImage extends StatelessWidget {
+  final String? url;
+  final IconData fallbackIcon;
+  /// Shown instead of [fallbackIcon] when there is no picture, e.g. a
+  /// branch's initials (see [initialsOf]).
+  final String? fallbackText;
+  const HeaderImage(
+      {super.key, this.url, this.fallbackIcon = Icons.groups, this.fallbackText});
+
+  static bool isUsable(String? url) =>
+      url != null && (url.startsWith('http://') || url.startsWith('https://'));
+
+  @override
+  Widget build(BuildContext context) {
+    final placeholder = _gradientPlaceholder(fallbackIcon,
+        height: double.infinity, text: fallbackText, large: true);
+    if (!isUsable(url)) return placeholder;
+    return Image.network(
+      url!,
+      fit: BoxFit.cover,
+      errorBuilder: (context, error, stack) => placeholder,
+    );
+  }
+}
+
+Widget _gradientPlaceholder(IconData icon,
+    {double height = 140, String? text, bool large = false}) {
+  final hasText = text != null && text.trim().isNotEmpty;
   return Container(
-    height: 140,
+    height: height,
     width: double.infinity,
     decoration: const BoxDecoration(
       gradient: LinearGradient(
@@ -103,7 +158,19 @@ Widget _gradientPlaceholder(IconData icon) {
         colors: [CharityConnectTheme.primaryColor, CharityConnectTheme.accentColor],
       ),
     ),
-    child: Center(child: Icon(icon, size: 40, color: Colors.white.withOpacity(0.7))),
+    child: Center(
+      child: hasText
+          ? Text(
+              text.trim(),
+              style: TextStyle(
+                fontSize: large ? 64 : 48,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 2,
+                color: Colors.white.withOpacity(0.9),
+              ),
+            )
+          : Icon(icon, size: 40, color: Colors.white.withOpacity(0.7)),
+    ),
   );
 }
 
@@ -253,7 +320,10 @@ class OrgCard extends StatelessWidget {
         children: [
           Stack(
             children: [
-              _cardImageHeader(imageUrl: photoUrl, fallbackIcon: Icons.groups),
+              _cardImageHeader(
+                  imageUrl: photoUrl,
+                  fallbackIcon: Icons.groups,
+                  fallbackText: initialsOf(name)),
               Positioned(
                 top: 12,
                 left: 12,

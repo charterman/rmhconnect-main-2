@@ -1,5 +1,6 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:rmhconnect/widgets/brand_logo.dart';
 import 'package:rmhconnect/constants.dart';
 import 'package:rmhconnect/services/account_manager.dart';
 import 'package:rmhconnect/services/auth_routing.dart';
@@ -74,7 +75,7 @@ class _LoginPageState extends State<LoginPage> {
                   children: [
                     Padding(
                       padding: const EdgeInsets.fromLTRB(0,0,0,0),
-                      child: Image.asset("assets/images/logoclear.png", height: 450),
+                      child: const BrandLogo(height: 450),
                     ),
                     if (widget.notice != null)
                       Padding(

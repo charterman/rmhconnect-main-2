@@ -335,7 +335,7 @@ class _AdminHomeState extends State<AdminHome>
       appBar: AppBar(
         automaticallyImplyLeading: false,
         backgroundColor: backgroundColor,
-        title: Text("Charity Connect", style: titling),
+        title: Text("RMHConnect", style: titling),
         centerTitle: true,
         bottom: TabBar(
           controller: _tabController,
@@ -496,14 +496,20 @@ class _AdminHomeState extends State<AdminHome>
         : '${orgs.first} +${orgs.length - 1}';
     final date = _toDateTime(event['date']);
     final now = DateTime.now();
-    final daysUntil = date.difference(now).inDays;
+    // Count calendar days, not 24-hour periods: an event two days away at an
+    // earlier time of day must not read "Tomorrow".
+    final daysUntil = DateTime(date.year, date.month, date.day)
+        .difference(DateTime(now.year, now.month, now.day))
+        .inDays;
 
     String dateLabel;
     if (daysUntil == 0) {
       dateLabel = 'Today';
     } else if (daysUntil == 1) {
       dateLabel = 'Tomorrow';
-    } else if (daysUntil < 7) {
+    } else if (daysUntil == -1) {
+      dateLabel = 'Yesterday';
+    } else if (daysUntil > 1 && daysUntil < 7) {
       dateLabel = 'In $daysUntil days';
     } else {
       dateLabel = '${date.month}/${date.day}/${date.year}';
@@ -598,10 +604,14 @@ class _AdminHomeState extends State<AdminHome>
                       ),
                     ],
                     const SizedBox(height: 6),
-                    Row(
+                    // Wrap, not Row: long branch names plus the time do
+                    // not fit on one line on phones, so the time moves down.
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         _pill(org, Icons.group_outlined),
-                        const Spacer(),
                         Text(
                           dateLabel,
                           style: TextStyle(
@@ -661,7 +671,13 @@ class _AdminHomeState extends State<AdminHome>
         children: [
           Icon(icon, size: 11, color: backgroundColor),
           const SizedBox(width: 3),
-          Text(label, style: TextStyle(fontSize: 11, color: backgroundColor)),
+          Flexible(
+            child: Text(
+              label,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 11, color: backgroundColor),
+            ),
+          ),
         ],
       ),
     );

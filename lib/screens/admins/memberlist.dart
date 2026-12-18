@@ -5,6 +5,7 @@ import 'package:rmhconnect/theme.dart';
 import 'package:rmhconnect/widgets/app_cards.dart';
 import 'package:rmhconnect/widgets/volunteer_widgets.dart';
 import 'package:rmhconnect/services/session.dart';
+import 'package:rmhconnect/services/activity_history.dart';
 
 class memberlist extends StatelessWidget {
   final String pfp;
@@ -75,6 +76,9 @@ class memberlist extends StatelessWidget {
                               .update({
                             "role": currentRole,
                           });
+                          await ActivityHistory.log(ActivityHistory.promotions,
+                              'Promoted $name to admin at $moveorg',
+                              actionUid: uid);
                         },
                         child: Text('Promote'),
                       ),
@@ -103,6 +107,9 @@ class memberlist extends StatelessWidget {
                               .update({
                             "role": currentRole,
                           });
+                          await ActivityHistory.log(ActivityHistory.promotions,
+                              'Demoted $name to volunteer at $moveorg',
+                              actionUid: uid);
                         },
                         child: Text('Demote'),
                       ),

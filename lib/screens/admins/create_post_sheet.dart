@@ -4,6 +4,8 @@ import 'package:intl/intl.dart';
 import 'package:rmhconnect/services/volunteer_service.dart';
 import 'package:rmhconnect/theme.dart';
 import 'package:rmhconnect/services/session.dart';
+import 'package:rmhconnect/services/activity_history.dart';
+import 'package:rmhconnect/services/badge_service.dart';
 
 enum PostType { event, announcement }
 
@@ -107,6 +109,8 @@ class _CreatePostSheetState extends State<_CreatePostSheet> {
 
   PostType _type = PostType.event;
   String _eventType = EventType.individual;
+  /// Badges a volunteer must hold to request this event (empty = anyone).
+  final Set<String> _requiredBadges = {};
   late Set<String> _selectedBranches;
   DateTime _selectedDate = DateTime.now();
   TimeOfDay _selectedTime = TimeOfDay.now();
@@ -240,6 +244,7 @@ class _CreatePostSheetState extends State<_CreatePostSheet> {
             'endDateTime': Timestamp.fromDate(endDateTime),
             'postGroupId': postGroupId,
             'durationHours': lengthHours,
+            'requiredBadges': _requiredBadges.toList()..sort(),
           });
           await ref.update({'id': ref.id});
         } else {
@@ -257,6 +262,19 @@ class _CreatePostSheetState extends State<_CreatePostSheet> {
           });
           await ref.update({'id': ref.id});
         }
+      }
+
+      final branches = _selectedBranches.join(', ');
+      if (_type == PostType.event) {
+        await ActivityHistory.log(ActivityHistory.events,
+            'Posted event "${_titleController.text.trim()}" to $branches',
+            actionUid: postGroupId);
+      } else {
+        final text = _descriptionController.text.trim();
+        final preview = text.length > 40 ? '${text.substring(0, 40)}…' : text;
+        await ActivityHistory.log(ActivityHistory.announcements,
+            'Posted announcement to $branches: $preview',
+            actionUid: postGroupId);
       }
 
       if (!mounted) return;
@@ -472,6 +490,57 @@ class _CreatePostSheetState extends State<_CreatePostSheet> {
                       final n = int.tryParse(val?.trim() ?? '');
                       if (n == null || n < 0) return "Enter 0 or more";
                       return null;
+                    },
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    "Required badges (optional)",
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: CharityConnectTheme.textColor,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  StreamBuilder<List<String>>(
+                    stream: BadgeService.catalog(),
+                    builder: (context, snap) {
+                      final names = snap.data ?? const <String>[];
+                      if (names.isEmpty) {
+                        return const Text(
+                          "No badges yet. Give a volunteer a badge from their "
+                          "profile (Members) to create one.",
+                          style: TextStyle(
+                              fontSize: 12.5,
+                              color: CharityConnectTheme.secondaryTextColor),
+                        );
+                      }
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            "Only volunteers with every selected badge can request this event.",
+                            style: TextStyle(
+                                fontSize: 12.5,
+                                color: CharityConnectTheme.secondaryTextColor),
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              for (final b in names)
+                                FilterChip(
+                                  label: Text(b),
+                                  selected: _requiredBadges.contains(b),
+                                  onSelected: (on) => setState(() => on
+                                      ? _requiredBadges.add(b)
+                                      : _requiredBadges.remove(b)),
+                                ),
+                            ],
+                          ),
+                        ],
+                      );
                     },
                   ),
                   const SizedBox(height: 16),

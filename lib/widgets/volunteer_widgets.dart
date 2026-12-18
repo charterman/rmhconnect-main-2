@@ -34,6 +34,51 @@ class RedFlagBadge extends StatelessWidget {
   }
 }
 
+/// Pill for a permission badge (e.g. "Kitchen trained"). Shown on volunteer
+/// profiles and on events that require it. [onRemove] adds a small x.
+class PermissionBadgeChip extends StatelessWidget {
+  final String name;
+  final bool missing;
+  final VoidCallback? onRemove;
+  const PermissionBadgeChip(this.name,
+      {super.key, this.missing = false, this.onRemove});
+
+  @override
+  Widget build(BuildContext context) {
+    final color = missing
+        ? CharityConnectTheme.errorColor
+        : CharityConnectTheme.successColor;
+    return Container(
+      padding: EdgeInsets.fromLTRB(9, 4, onRemove == null ? 10 : 4, 4),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.10),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: color.withOpacity(0.6)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(missing ? Icons.lock_outline : Icons.verified_outlined,
+              size: 14, color: color),
+          const SizedBox(width: 4),
+          Text(name,
+              style: TextStyle(
+                  fontSize: 12.5, fontWeight: FontWeight.w700, color: color)),
+          if (onRemove != null)
+            InkWell(
+              onTap: onRemove,
+              borderRadius: BorderRadius.circular(12),
+              child: Padding(
+                padding: const EdgeInsets.only(left: 4),
+                child: Icon(Icons.close, size: 15, color: color),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Grey pill showing a volunteer's ID.
 class VolunteerIdChip extends StatelessWidget {
   final String id;

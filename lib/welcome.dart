@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:rmhconnect/widgets/brand_logo.dart';
 
 class WelcomePage extends StatefulWidget {
   final int selectedIndex;
@@ -27,7 +28,7 @@ class _WelcomePageState extends State<WelcomePage> {
           child: Center(
             child: Column(
                 children: [
-                  Image.asset("assets/images/logoclear.png", height: 450),
+                  const BrandLogo(height: 450),
                   //ext("CHARITY CONNECT", style: mytext),
                   SizedBox(
                     width: 200,

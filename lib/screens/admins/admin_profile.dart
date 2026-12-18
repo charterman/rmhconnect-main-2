@@ -273,8 +273,11 @@ class _AdminProfileState extends State<AdminProfile> {
     return '${dt.day}/${dt.month}/${dt.year}';
   }
 
-  String _capitalize(String s) =>
-      s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
+  // "super_admin" -> "Super admin"
+  String _capitalize(String s) {
+    s = s.replaceAll('_', ' ');
+    return s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
+  }
 
   @override
   Widget build(BuildContext context) {
