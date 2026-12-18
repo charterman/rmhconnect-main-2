@@ -590,12 +590,12 @@ class _PersonCard extends StatelessWidget {
           children: [
             Flexible(child: Text(name, overflow: TextOverflow.ellipsis)),
             const SizedBox(width: 6),
-            // Live red flag from the user's profile.
-            StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-              stream: VolunteerService.users.doc(uid).snapshots(),
+            // Live red flag (admin-only adminFlags collection).
+            StreamBuilder<Map<String, dynamic>>(
+              stream: VolunteerService.flagOf(uid),
               builder:
                   (context, s) =>
-                      s.data?.data()?['redFlag'] == true
+                      s.data?['redFlag'] == true
                           ? const RedFlagBadge(compact: true)
                           : const SizedBox.shrink(),
             ),

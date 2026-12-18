@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:rmhconnect/widgets/brand_logo.dart';
 import 'package:rmhconnect/constants.dart';
 import 'package:rmhconnect/theme.dart';
 import 'package:rmhconnect/services/account_manager.dart';
@@ -78,12 +79,12 @@ TextStyle titleStyle(context){
             child: Column(
               //mainAxisAlignment: MainAxisAlignment.center,
               children:[
-                Image.asset("assets/images/logoclear.png", height: 450),
+                const BrandLogo(height: 450),
                 Spacer(flex: resizedHeight(context, 1).round()),
                 Padding(
                   padding: /*const*/ EdgeInsets.symmetric(vertical: resizedHeight(context, 50), horizontal: 0),
                   child: Text(
-                      "Version 1.0.0",
+                      "Version 2.0.0",
                       style: versionStyley
                   ),
                 ),

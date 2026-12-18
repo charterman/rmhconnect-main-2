@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 import 'package:rmhconnect/screens/admins/create_post_sheet.dart';
 import 'package:rmhconnect/services/user_id_service.dart';
 import 'package:rmhconnect/services/volunteer_service.dart';
+import 'package:rmhconnect/services/badge_service.dart';
 import 'package:rmhconnect/theme.dart';
 import 'package:rmhconnect/widgets/volunteer_widgets.dart';
 import 'package:rmhconnect/services/session.dart';
@@ -33,16 +34,24 @@ class VolunteerProfilePage extends StatelessWidget {
           if (!snap.hasData) {
             return const Center(child: CircularProgressIndicator());
           }
-          final data = snap.data!.data();
-          if (data == null) {
+          final userData = snap.data!.data();
+          if (userData == null) {
             return const Center(child: Text('This volunteer no longer exists.'));
           }
+          // Red flags live in the admin-only adminFlags collection.
+          return StreamBuilder<Map<String, dynamic>>(
+            stream: VolunteerService.flagOf(uid),
+            builder: (context, flagSnap) {
+          final data = VolunteerService.withFlag(
+              userData, flagSnap.data ?? const <String, dynamic>{});
           return ListView(
             padding: const EdgeInsets.all(16),
             children: [
               _Header(uid: uid, data: data),
               const SizedBox(height: 14),
               _StatsCard(data: data),
+              const SizedBox(height: 14),
+              _BadgesCard(uid: uid, data: data),
               const SizedBox(height: 14),
               _RedFlagCard(uid: uid, data: data),
               const SizedBox(height: 14),
@@ -53,6 +62,8 @@ class VolunteerProfilePage extends StatelessWidget {
               ],
               const SizedBox(height: 30),
             ],
+          );
+            },
           );
         },
       ),
@@ -200,17 +211,186 @@ class _StatsCard extends StatelessWidget {
         children: [
           Row(children: [
             _stat(hours % 1 == 0 ? '${hours.toInt()}' : hours.toStringAsFixed(1),
-                'hours'),
+                hours == 1 ? 'hour' : 'hours'),
             _stat('$shifts', shifts == 1 ? 'shift' : 'shifts'),
           ]),
           if (next > 0) ...[
             const SizedBox(height: 8),
-            Text('${next - shifts} more to reach $next shifts',
+            Text('${next - shifts} more to reach $next ${next == 1 ? 'shift' : 'shifts'}',
                 style: const TextStyle(
                     fontSize: 13, color: CharityConnectTheme.secondaryTextColor)),
           ],
         ],
       ),
+    );
+  }
+}
+
+/// Permission badges the volunteer holds; admins can give or take them.
+class _BadgesCard extends StatelessWidget {
+  final String uid;
+  final Map<String, dynamic> data;
+  const _BadgesCard({required this.uid, required this.data});
+
+  Future<void> _give(BuildContext context, List<String> held) async {
+    final picked = await showDialog<String>(
+      context: context,
+      builder: (context) => _GiveBadgeDialog(held: held),
+    );
+    if (picked == null || picked.trim().isEmpty) return;
+    try {
+      await BadgeService.grant(uid, picked);
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Could not give badge: $e')));
+      }
+    }
+  }
+
+  Future<void> _remove(BuildContext context, String badge) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Remove badge?'),
+        content: Text('Take the "$badge" badge away from this volunteer?'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel')),
+          ElevatedButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Remove')),
+        ],
+      ),
+    );
+    if (ok == true) await BadgeService.revoke(uid, badge);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final held = BadgeService.heldBy(data);
+    return _Section(
+      title: 'Badges',
+      trailing: TextButton.icon(
+        onPressed: () => _give(context, held),
+        icon: const Icon(Icons.add, size: 18),
+        label: const Text('Give'),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Badges let this volunteer join events that require them '
+            '(for example kitchen or driving shifts).',
+            style: TextStyle(
+                fontSize: 13, color: CharityConnectTheme.secondaryTextColor),
+          ),
+          const SizedBox(height: 10),
+          if (held.isEmpty)
+            const Text('No badges yet.',
+                style: TextStyle(color: CharityConnectTheme.secondaryTextColor))
+          else
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final b in held)
+                  PermissionBadgeChip(b, onRemove: () => _remove(context, b)),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Lets an admin pick an existing badge or type a new one.
+class _GiveBadgeDialog extends StatefulWidget {
+  final List<String> held;
+  const _GiveBadgeDialog({required this.held});
+
+  @override
+  State<_GiveBadgeDialog> createState() => _GiveBadgeDialogState();
+}
+
+class _GiveBadgeDialogState extends State<_GiveBadgeDialog> {
+  final _ctrl = TextEditingController();
+  String? _selected;
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final heldLower = widget.held.map((b) => b.toLowerCase()).toSet();
+    return AlertDialog(
+      title: const Text('Give a badge'),
+      content: SingleChildScrollView(
+        child: StreamBuilder<List<String>>(
+          stream: BadgeService.catalog(),
+          builder: (context, snap) {
+            final options = (snap.data ?? const <String>[])
+                .where((b) => !heldLower.contains(b.toLowerCase()))
+                .toList();
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (options.isNotEmpty) ...[
+                  const Text('Choose a badge'),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final b in options)
+                        ChoiceChip(
+                          label: Text(b),
+                          selected: _selected == b,
+                          onSelected: (on) => setState(() {
+                            _selected = on ? b : null;
+                            if (on) _ctrl.clear();
+                          }),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  const Text('Or create a new one'),
+                  const SizedBox(height: 6),
+                ],
+                TextField(
+                  controller: _ctrl,
+                  autofocus: options.isEmpty,
+                  textCapitalization: TextCapitalization.sentences,
+                  decoration: const InputDecoration(
+                      labelText: 'New badge name',
+                      hintText: 'e.g. Kitchen trained'),
+                  onChanged: (_) {
+                    if (_selected != null) setState(() => _selected = null);
+                  },
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel')),
+        ElevatedButton(
+          onPressed: () {
+            final value = _selected ?? _ctrl.text.trim();
+            if (value.isEmpty) return;
+            Navigator.pop(context, value);
+          },
+          child: const Text('Give badge'),
+        ),
+      ],
     );
   }
 }
@@ -231,6 +411,7 @@ class _RedFlagCard extends StatelessWidget {
         content: TextField(
           controller: ctrl,
           maxLines: 3,
+          autofocus: true,
           decoration: const InputDecoration(
               labelText: 'Reason (visible to admins only)'),
         ),

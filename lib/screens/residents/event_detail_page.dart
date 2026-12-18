@@ -4,6 +4,8 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:rmhconnect/services/volunteer_service.dart';
+import 'package:rmhconnect/services/badge_service.dart';
+import 'package:rmhconnect/widgets/volunteer_widgets.dart';
 import 'package:rmhconnect/theme.dart';
 import 'package:rmhconnect/widgets/app_cards.dart';
 import 'package:rmhconnect/services/session.dart';
@@ -29,6 +31,7 @@ class _EventDetailPageState extends State<EventDetailPage> {
   bool isLoading = true;
   String? requestStatus; // pending / denied, or null when there is none
   int? spotsLeft; // null = no limit
+  Map<String, dynamic> _me = const {}; // signed-in volunteer's profile (badges)
 
   /// Live copy of the event (hosts, times, capacity), starting from what the
   /// list passed in.
@@ -81,6 +84,10 @@ class _EventDetailPageState extends State<EventDetailPage> {
     }));
 
     if (user != null) {
+      _subs.add(VolunteerService.users.doc(user.uid).snapshots().listen((snap) {
+        if (!mounted) return;
+        setState(() => _me = snap.data() ?? const {});
+      }, onError: (_) {}));
       _subs.add(VolunteerService.requests
           .doc(VolunteerService.requestId(widget.eventId, user.uid))
           .snapshots()
@@ -194,6 +201,8 @@ class _EventDetailPageState extends State<EventDetailPage> {
       }
     } on CapacityFullException catch (e) {
       _snack(e.message);
+    } on MissingBadgeException catch (e) {
+      _snack(e.message);
     } catch (e) {
       _snack('Error: $e');
     }
@@ -215,11 +224,15 @@ class _EventDetailPageState extends State<EventDetailPage> {
 
   bool get _isFull => spotsLeft != null && spotsLeft! <= 0;
 
+  List<String> get _missingBadges => BadgeService.missing(_me, _event);
+  bool get _lacksBadge => _missingBadges.isNotEmpty;
+
   String get _buttonLabel {
     if (isJoined) return 'Leave Event';
     if (requestStatus == RequestStatus.pending) return 'Cancel Request';
     if (requestStatus == RequestStatus.denied) return 'Request not approved';
     if (_isFull) return 'Event Full';
+    if (_lacksBadge) return 'Badge needed';
     return _eventType == EventType.group ? 'Request Group Spot' : 'Request to Join';
   }
 
@@ -227,7 +240,7 @@ class _EventDetailPageState extends State<EventDetailPage> {
       !isLoading &&
       (isJoined ||
           requestStatus == RequestStatus.pending ||
-          (requestStatus == null && !_isFull));
+          (requestStatus == null && !_isFull && !_lacksBadge));
 
   String _formatDateTime(Timestamp timestamp) {
     final date = timestamp.toDate();
@@ -286,7 +299,8 @@ class _EventDetailPageState extends State<EventDetailPage> {
     final title = eventData['title'] ?? 'No Title';
     final description = eventData['description'] ?? 'No description available';
     final dateTime = eventData['dateTime'] as Timestamp?;
-    final imageUrl = eventData['url'];
+    final rawUrl = eventData['url'];
+    final String? imageUrl = rawUrl is String ? rawUrl : null;
 
     return Scaffold(
       backgroundColor: CharityConnectTheme.backgroundColor,
@@ -295,11 +309,11 @@ class _EventDetailPageState extends State<EventDetailPage> {
           SliverAppBar(
             backgroundColor: CharityConnectTheme.primaryColor,
             pinned: true,
-            expandedHeight: (imageUrl != null && imageUrl.isNotEmpty) ? 200 : 0,
+            expandedHeight: HeaderImage.isUsable(imageUrl) ? 200 : 0,
             leading: const ImageBackButton(),
-            flexibleSpace: (imageUrl != null && imageUrl.isNotEmpty)
+            flexibleSpace: HeaderImage.isUsable(imageUrl)
                 ? FlexibleSpaceBar(
-                    background: Image.network(imageUrl, fit: BoxFit.cover),
+                    background: HeaderImage(url: imageUrl, fallbackIcon: Icons.event),
                   )
                 : null,
           ),
@@ -369,6 +383,52 @@ class _EventDetailPageState extends State<EventDetailPage> {
                       _isFull
                           ? 'Full'
                           : '$spotsLeft ${EventType.spotNoun(_eventType, spotsLeft!)}',
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  if (BadgeService.requiredFor(eventData).isNotEmpty) ...[
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: Colors.grey.shade200),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Badges needed',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: CharityConnectTheme.secondaryTextColor,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              for (final b in BadgeService.requiredFor(eventData))
+                                PermissionBadgeChip(b,
+                                    missing: _missingBadges.contains(b)),
+                            ],
+                          ),
+                          if (_lacksBadge && !isJoined && requestStatus == null) ...[
+                            const SizedBox(height: 10),
+                            Text(
+                              _missingBadges.length == 1
+                                  ? 'You need the "${_missingBadges.first}" badge to join. Please ask a staff member.'
+                                  : 'You need these badges to join: ${_missingBadges.join(', ')}. Please ask a staff member.',
+                              style: const TextStyle(
+                                  fontSize: 14,
+                                  color: CharityConnectTheme.errorColor),
+                            ),
+                          ],
+                        ],
+                      ),
                     ),
                     const SizedBox(height: 10),
                   ],

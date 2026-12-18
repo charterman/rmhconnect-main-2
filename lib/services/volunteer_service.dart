@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:intl/intl.dart';
 import 'package:rmhconnect/services/user_id_service.dart';
 import 'package:rmhconnect/services/session.dart';
+import 'package:rmhconnect/services/badge_service.dart';
 
 /// Event types. Individual shifts count each volunteer as one spot; group
 /// events (e.g. Meals from the Heart) count each group as one spot.
@@ -65,9 +66,13 @@ class CapacityFullException implements Exception {
 /// hours / milestone tracking.
 ///
 /// Data layout:
-/// - `users/{uid}`: `isDummy`, `redFlag`, `redFlagReason`,
-///   `hoursVolunteered`, `shiftsCompleted`, `tutorialSeen`
+/// - `users/{uid}`: `isDummy`, `hoursVolunteered`, `shiftsCompleted`,
+///   `tutorialSeen`
 /// - `users/{uid}/adminNotes/{noteId}`: notes visible to admins only
+/// - `adminFlags/{uid}`: `redFlag`, `redFlagReason`, `redFlaggedBy`,
+///   `redFlaggedByName`, `redFlaggedAt`. Kept out of `users/{uid}` because
+///   every signed-in user can read user profiles (names for messaging),
+///   while red flags must stay admin-only.
 /// - `organizations/{orgId}/activities/{eventId}`: `eventType`, `capacity`
 ///   (0 = unlimited), `durationHours`
 /// - `organizations/{orgId}/activities/{eventId}/participants/{uid}`:
@@ -84,6 +89,29 @@ class VolunteerService {
       _db.collection('eventRequests');
   static CollectionReference<Map<String, dynamic>> get alerts =>
       _db.collection('adminAlerts');
+  static CollectionReference<Map<String, dynamic>> get flags =>
+      _db.collection('adminFlags');
+
+  /// Live red-flag fields for one volunteer (empty map when not flagged).
+  static Stream<Map<String, dynamic>> flagOf(String uid) => flags
+      .doc(uid)
+      .snapshots()
+      .map((s) => s.data() ?? const <String, dynamic>{});
+
+  /// Live set of uids that currently have a red flag.
+  static Stream<Set<String>> flaggedUids() => flags
+      .where('redFlag', isEqualTo: true)
+      .snapshots()
+      .map((q) => q.docs.map((d) => d.id).toSet());
+
+  /// [user] with its red-flag fields taken from [flag] instead of the user
+  /// profile (which no longer stores them).
+  static Map<String, dynamic> withFlag(
+      Map<String, dynamic> user, Map<String, dynamic> flag) {
+    return {...user}
+      ..removeWhere((k, _) => k.startsWith('redFlag'))
+      ..addAll(flag);
+  }
 
   static const List<int> shiftMilestones = [1, 5, 10, 25, 50, 100, 250];
   static const List<int> hourMilestones = [10, 25, 50, 100, 250, 500, 1000];
@@ -161,6 +189,8 @@ class VolunteerService {
 
     final userDoc = await users.doc(user.uid).get();
     final data = userDoc.data() ?? {};
+    final missingBadges = BadgeService.missing(data, eventData);
+    if (missingBadges.isNotEmpty) throw MissingBadgeException(missingBadges);
     final orgDoc = await _db.collection('organizations').doc(orgId).get();
     final type = EventType.of(eventData);
 
@@ -503,7 +533,7 @@ class VolunteerService {
 
   /// Changes the reason on an existing red flag.
   static Future<void> updateRedFlagReason(String uid, String reason) async {
-    await users.doc(uid).update({'redFlagReason': reason.trim()});
+    await flags.doc(uid).update({'redFlagReason': reason.trim()});
     await addNote(
       uid,
       'Red flag reason changed${reason.trim().isEmpty ? '' : ': ${reason.trim()}'}',
@@ -513,16 +543,17 @@ class VolunteerService {
 
   static Future<void> setRedFlag(String uid, bool flagged,
       {String reason = ''}) async {
-    await users.doc(uid).update({
-      'redFlag': flagged,
-      'redFlagReason': flagged ? reason.trim() : FieldValue.delete(),
-      'redFlaggedByName':
-          flagged ? await _currentAdminName() : FieldValue.delete(),
-      'redFlaggedBy':
-          flagged ? Session.auth.currentUser?.uid : FieldValue.delete(),
-      'redFlaggedAt':
-          flagged ? FieldValue.serverTimestamp() : FieldValue.delete(),
-    });
+    if (flagged) {
+      await flags.doc(uid).set({
+        'redFlag': true,
+        'redFlagReason': reason.trim(),
+        'redFlaggedByName': await _currentAdminName(),
+        'redFlaggedBy': Session.auth.currentUser?.uid,
+        'redFlaggedAt': FieldValue.serverTimestamp(),
+      });
+    } else {
+      await flags.doc(uid).delete();
+    }
     await addNote(
       uid,
       flagged

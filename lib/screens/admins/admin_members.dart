@@ -151,6 +151,10 @@ class _AdminMembersState extends State<AdminMembers> {
                 return 0;
               });
 
+              return StreamBuilder<Set<String>>(
+                stream: VolunteerService.flaggedUids(),
+                builder: (context, flagSnap) {
+              final flagged = flagSnap.data ?? const <String>{};
               return ListView.builder(
                 shrinkWrap: true,
                 itemCount: users.length,
@@ -169,9 +173,11 @@ class _AdminMembersState extends State<AdminMembers> {
                     role: role,
                     pfp: "assets/images/person-icon.png",
                     volunteerId: (data[UserIdService.field] as String?) ?? '',
-                    redFlag: data['redFlag'] == true,
+                    redFlag: flagged.contains(uid),
                     isOffline: data['isDummy'] == true,
                   );
+                },
+              );
                 },
               );
             },

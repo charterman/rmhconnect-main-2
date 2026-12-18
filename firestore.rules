@@ -1,0 +1,191 @@
+rules_version = '2';
+
+// Security rules for Charity Connect (RMHConnect).
+//
+// Roles live in users/{uid}.role: missing / {} / "user" = volunteer,
+// "admin" or {"<branch name>": "admin"} = branch admin,
+// "super_admin" (or a map value "super_admin") = super admin.
+// The app's screens hide admin tools from volunteers; these rules make sure
+// a volunteer can't reach them by talking to the database directly.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── Helpers ───────────────────────────────────────────────────────────
+    function signedIn() {
+      return request.auth != null;
+    }
+    function isMe(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+    function myRole() {
+      let path = /databases/$(database)/documents/users/$(request.auth.uid);
+      return signedIn() && exists(path) ? get(path).data.get('role', null) : null;
+    }
+    function hasSuper(r) {
+      return r == 'super_admin' || (r is map && r.values().hasAny(['super_admin']));
+    }
+    function hasAdmin(r) {
+      return r == 'admin' || hasSuper(r) || (r is map && r.values().hasAny(['admin']));
+    }
+    function isSuperAdmin() {
+      return hasSuper(myRole());
+    }
+    function isAdmin() {
+      return hasAdmin(myRole());
+    }
+    function changed() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    // ── Users ─────────────────────────────────────────────────────────────
+    // Fields a volunteer may not set on their own profile.
+    function protectedUserFields() {
+      return ['role', 'badges', 'hoursVolunteered', 'shiftsCompleted',
+              'isDummy', 'createdBy',
+              'redFlag', 'redFlagReason', 'redFlaggedBy', 'redFlaggedByName',
+              'redFlaggedAt'];
+    }
+    function plainRole(r) {
+      return r == null || r == 'user' || r == {};
+    }
+
+    match /users/{uid} {
+      // Profiles (name, ID) are visible to signed-in users for messaging and
+      // member lists. Nothing admin-only is stored here: red flags are in
+      // adminFlags and notes in the adminNotes subcollection.
+      allow read: if signedIn();
+
+      // Sign-up: your own profile, as a plain volunteer.
+      // Admins: offline ("dummy") volunteer profiles.
+      allow create: if (isMe(uid)
+                          && plainRole(request.resource.data.get('role', null))
+                          && !request.resource.data.keys().hasAny(
+                               ['badges', 'hoursVolunteered', 'shiftsCompleted',
+                                'isDummy', 'redFlag', 'redFlagReason'])
+                          && !('redFlaggedBy' in request.resource.data))
+                    || (isAdmin()
+                          && request.resource.data.get('isDummy', false) == true
+                          && plainRole(request.resource.data.get('role', null)));
+
+      // You may edit your own profile except roles, badges, hours and flags.
+      // Admins may edit any profile, but only a super admin may hand out
+      // super admin.
+      allow update: if (isMe(uid) && !changed().hasAny(protectedUserFields()))
+                    || (isAdmin()
+                          && (isSuperAdmin()
+                              || !changed().hasAny(['role'])
+                              || !hasSuper(request.resource.data.get('role', null))));
+
+      // Deleting your own account; super admins can remove anyone.
+      allow delete: if isMe(uid) || isSuperAdmin();
+
+      // Admin notes about a volunteer: admins only (not the volunteer).
+      match /adminNotes/{noteId} {
+        allow read, write: if isAdmin();
+      }
+
+      // An admin's own activity history.
+      match /history/{type} {
+        allow read: if isMe(uid) || isAdmin();
+        allow write: if isMe(uid);
+      }
+    }
+
+    // Red flags: admins only.
+    match /adminFlags/{uid} {
+      allow read, write: if isAdmin();
+    }
+
+    // Milestone alerts: admins only.
+    match /adminAlerts/{alertId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Badge names admins pick from.
+    match /badgeTypes/{id} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    // Emails pre-approved as admins (legacy).
+    match /admins/{id} {
+      allow read: if signedIn();
+      allow write: if isSuperAdmin();
+    }
+
+    // ── Branches, events, announcements ───────────────────────────────────
+    match /organizations/{orgId} {
+      // Branch names are shown on the sign-up screen before login.
+      allow read: if true;
+      allow create, update: if isAdmin();
+      allow delete: if isSuperAdmin();
+
+      match /activities/{eventId} {
+        allow read: if signedIn();
+        allow write: if isAdmin();
+
+        // Approved volunteers. Volunteers can only remove themselves
+        // (leaving an event); admins add, update (attendance) and remove.
+        match /participants/{uid} {
+          allow read: if signedIn();
+          allow create, update: if isAdmin();
+          allow delete: if isMe(uid) || isAdmin();
+        }
+      }
+
+      match /announcements/{announcementId} {
+        allow read: if signedIn();
+        allow write: if isAdmin();
+      }
+    }
+
+    // ── Event sign-up requests ────────────────────────────────────────────
+    match /eventRequests/{requestId} {
+      // Volunteers see only their own request; admins see all.
+      allow read: if isAdmin()
+                  || (signedIn() && (resource == null
+                                     || resource.data.uid == request.auth.uid));
+      // A volunteer may file their own request, but only as "pending":
+      // approving is for admins.
+      allow create: if signedIn()
+                    && request.resource.data.uid == request.auth.uid
+                    && request.resource.data.status == 'pending'
+                    && requestId.matches('.*_' + request.auth.uid);
+      allow update: if isAdmin()
+                    || (signedIn()
+                        && resource.data.uid == request.auth.uid
+                        && request.resource.data.uid == request.auth.uid
+                        && resource.data.status == 'pending'
+                        && request.resource.data.status == 'pending');
+      allow delete: if isAdmin()
+                    || (signedIn() && resource.data.uid == request.auth.uid);
+    }
+
+    // ── Messaging ─────────────────────────────────────────────────────────
+    function isChatMember(data) {
+      return signedIn() && request.auth.uid in data.participants;
+    }
+
+    match /chats/{chatId} {
+      // A missing chat reads as "not there" rather than an error.
+      allow read: if resource == null || isChatMember(resource.data);
+      allow create: if isChatMember(request.resource.data)
+                    && request.resource.data.createdBy == request.auth.uid;
+      // Members update the chat (last message, accepting, leaving).
+      allow update: if isChatMember(resource.data);
+      // Only the person who made a chat may delete it.
+      allow delete: if signedIn() && resource.data.createdBy == request.auth.uid;
+
+      match /messages/{messageId} {
+        function chat() {
+          return get(/databases/$(database)/documents/chats/$(chatId)).data;
+        }
+        allow read: if isChatMember(chat());
+        allow create: if isChatMember(chat())
+                      && request.resource.data.get('senderId', request.auth.uid)
+                           == request.auth.uid;
+        allow delete: if signedIn() && chat().createdBy == request.auth.uid;
+      }
+    }
+  }
+}

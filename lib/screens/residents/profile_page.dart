@@ -16,6 +16,7 @@ import 'package:rmhconnect/widgets/account_settings_sheet.dart';
 
 import 'discovery.dart';
 import 'package:rmhconnect/services/session.dart';
+import 'package:rmhconnect/services/badge_service.dart';
 
 class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
@@ -33,6 +34,7 @@ class _ProfilePageState extends State<ProfilePage> {
   String userId = '';
   num hoursVolunteered = 0;
   int shiftsCompleted = 0;
+  List<String> badges = [];
   String location = '';
   bool locationPressed = false;
   List<String> orgNames = [];
@@ -99,7 +101,7 @@ class _ProfilePageState extends State<ProfilePage> {
 
       setState(() {
         try{
-          name = userDoc['name'];
+          name = (userDoc.data()?['name'] as String?) ?? '';
           final rawRole = userDoc['role'];
           if (rawRole is String) {
             role = rawRole;
@@ -108,10 +110,11 @@ class _ProfilePageState extends State<ProfilePage> {
           } else {
             role = '';
           }
-          email = userDoc['email'];
+          email = (userDoc.data()?['email'] as String?) ?? '';
           hoursVolunteered = (userDoc.data()?['hoursVolunteered'] as num?) ?? 0;
           shiftsCompleted = (userDoc.data()?['shiftsCompleted'] as num?)?.toInt() ?? 0;
-          location = userDoc['location'];
+          badges = BadgeService.heldBy(userDoc.data());
+          location = (userDoc.data()?['location'] as String?) ?? '';
           loadOrgNames();
         }catch(e){
           name = '';
@@ -300,8 +303,10 @@ class _ProfilePageState extends State<ProfilePage> {
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
                                       Text(name, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700, color: Colors.white)),
-                                      const SizedBox(height: 4),
-                                      Text(_getRoleDisplayString(), style: const TextStyle(fontSize: 13, color: Colors.white70)),
+                                      if (_getRoleDisplayString().isNotEmpty) ...[
+                                        const SizedBox(height: 4),
+                                        Text(_getRoleDisplayString(), style: const TextStyle(fontSize: 13, color: Colors.white70)),
+                                      ],
                                       const SizedBox(height: 4),
                                       Text(email, style: const TextStyle(fontSize: 13, color: Colors.white70), overflow: TextOverflow.ellipsis),
                                       if (userId.isNotEmpty) ...[
@@ -310,9 +315,34 @@ class _ProfilePageState extends State<ProfilePage> {
                                       ],
                                       const SizedBox(height: 4),
                                       Text(
-                                        '${hoursVolunteered % 1 == 0 ? hoursVolunteered.toInt() : hoursVolunteered.toStringAsFixed(1)} hours · $shiftsCompleted ${shiftsCompleted == 1 ? 'shift' : 'shifts'}',
+                                        '${hoursVolunteered % 1 == 0 ? hoursVolunteered.toInt() : hoursVolunteered.toStringAsFixed(1)} ${hoursVolunteered == 1 ? 'hour' : 'hours'} · $shiftsCompleted ${shiftsCompleted == 1 ? 'shift' : 'shifts'}',
                                         style: const TextStyle(fontSize: 13, color: Colors.white, fontWeight: FontWeight.w600),
                                       ),
+                                      if (badges.isNotEmpty) ...[
+                                        const SizedBox(height: 8),
+                                        Wrap(
+                                          spacing: 6,
+                                          runSpacing: 6,
+                                          children: [
+                                            for (final b in badges)
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                                decoration: BoxDecoration(
+                                                  color: Colors.white.withOpacity(0.18),
+                                                  borderRadius: BorderRadius.circular(20),
+                                                ),
+                                                child: Row(
+                                                  mainAxisSize: MainAxisSize.min,
+                                                  children: [
+                                                    const Icon(Icons.verified_outlined, size: 13, color: Colors.white),
+                                                    const SizedBox(width: 4),
+                                                    Text(b, style: const TextStyle(fontSize: 12, color: Colors.white, fontWeight: FontWeight.w600)),
+                                                  ],
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                      ],
                                     ]
                                 ),
                               ),
@@ -358,9 +388,9 @@ class _ProfilePageState extends State<ProfilePage> {
                                 itemCount: joinedOrganizations.length,
                                 itemBuilder: (context, index) {
                                   final org = joinedOrganizations[index];
-                                  final discoveryName = org['name'];
-                                  final discoveryPhoto = org['url'];
-                                  final discoveryInfo = org['info'];
+                                  final discoveryName = (org['name'] as String?) ?? '';
+                                  final discoveryPhoto = org['url'] as String?;
+                                  final discoveryInfo = org['info'] as String?;
                                   return Discovery(name: discoveryName, photo: discoveryPhoto, info: discoveryInfo);
                                 },
                               ),

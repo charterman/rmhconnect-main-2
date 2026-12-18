@@ -45,7 +45,7 @@ class _ResidentsHomeState extends State<ResidentsHome> {
       appBar: AppBar(
           backgroundColor: CharityConnectTheme.primaryColor,
           automaticallyImplyLeading: false,
-          title: Text("Charity Connect", style: titling),
+          title: Text("RMHConnect", style: titling),
           centerTitle: true,
       ),
       body: DefaultTabController(
