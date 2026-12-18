@@ -1,12 +1,16 @@
+import 'package:rmhconnect/services/volunteer_service.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
-import 'package:rmhconnect/constants.dart';
 
+import '../../constants.dart';
 import '../../theme.dart';
 import 'announcements_page.dart';
 import 'event_detail_page.dart';
+import 'package:rmhconnect/widgets/app_cards.dart';
+import 'package:rmhconnect/services/live_events.dart';
+import 'package:rmhconnect/services/session.dart';
+
+enum _TimeFilter { any, week, month }
 
 class ResidentsHome extends StatefulWidget {
   const ResidentsHome({super.key});
@@ -15,313 +19,170 @@ class ResidentsHome extends StatefulWidget {
   State<ResidentsHome> createState() => _ResidentsHomeState();
 }
 
-
-
 class _ResidentsHomeState extends State<ResidentsHome> {
-  Future<List<Map<String, dynamic>>> fetchAnnouncements() async {
-    final user = FirebaseAuth.instance.currentUser;
+  _TimeFilter _timeFilter = _TimeFilter.any;
 
-    if (user == null) {
-      throw Exception("User not logged in");
-    }
+  /// Upcoming events in the volunteer's branches, kept live.
+  late final Stream<List<Map<String, dynamic>>> _events =
+      watchJoinedBranchEvents();
 
-    final userDoc =
-    await FirebaseFirestore.instance
-        .collection('users')
-        .doc(user.uid)
-        .get();
-
-    final joinedOrgNames = List<String>.from(userDoc.data()?['orgs'] ?? []);
-    if (joinedOrgNames.isEmpty) {
-      return [];
-    }
-
+  List<Map<String, dynamic>> _applyTimeFilter(List<Map<String, dynamic>> events) {
+    if (_timeFilter == _TimeFilter.any) return events;
     final now = DateTime.now();
-
-    final eventsByOrg = await Future.wait(joinedOrgNames.map((orgName) async {
-      final orgQuery =
-      await FirebaseFirestore.instance
-          .collection('organizations')
-          .where('name', isEqualTo: orgName)
-          .limit(1)
-          .get();
-
-      if (orgQuery.docs.isEmpty) {
-        return <Map<String, dynamic>>[];
-      }
-
-      final orgDoc = orgQuery.docs.first;
-      final orgDocId = orgDoc.id;
-      final orgData = orgDoc.data();
-
-      final activitiesSnapshot =
-      await FirebaseFirestore.instance
-          .collection('organizations')
-          .doc(orgDocId)
-          .collection('activities')
-          .where('dateTime', isGreaterThanOrEqualTo: Timestamp.fromDate(now))
-          .orderBy('dateTime')
-          .get();
-
-      return activitiesSnapshot.docs
-          .map((doc) => {
-            'id': doc.id,
-            'orgId': orgDocId,
-            'orgName': orgData['name'] ?? orgName,
-            'orgLocation': orgData['location'],
-            ...doc.data(),
-          })
-          .toList();
-    }));
-
-    final allEvents = eventsByOrg.expand((events) => events).toList();
-
-    allEvents.sort((a, b) {
-      final aTime = (a['dateTime'] as Timestamp?)?.toDate() ?? DateTime.now();
-      final bTime = (b['dateTime'] as Timestamp?)?.toDate() ?? DateTime.now();
-      return aTime.compareTo(bTime);
-    });
-
-    return allEvents;
+    final cutoff = _timeFilter == _TimeFilter.week
+        ? now.add(const Duration(days: 7))
+        : now.add(const Duration(days: 30));
+    return events.where((e) {
+      final dt = (e['dateTime'] as Timestamp?)?.toDate();
+      return dt != null && dt.isBefore(cutoff);
+    }).toList();
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: CharityConnectTheme.backgroundColor,
       appBar: AppBar(
-          backgroundColor: backgroundColor,
+          backgroundColor: CharityConnectTheme.primaryColor,
           automaticallyImplyLeading: false,
-          title: Text("CHARITY CONNECT", style: titling),
+          title: Text("Charity Connect", style: titling),
           centerTitle: true,
       ),
-      body: Center(
+      body: DefaultTabController(
+        length: 2,
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            DefaultTabController(
-              length: 2,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+            Container(
+              color: CharityConnectTheme.primaryColor,
+              child: const TabBar(
+                labelColor: Colors.white,
+                unselectedLabelColor: Colors.white60,
+                indicatorColor: Colors.white,
+                indicatorWeight: 3,
+                labelStyle: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                tabs: [
+                  Tab(text: 'Upcoming Events'),
+                  Tab(text: 'Announcements'),
+                ],
+              ),
+            ),
+            Expanded(
+              child: TabBarView(
                 children: [
-                  TabBar(
-                    labelColor: CharityConnectTheme.primaryColor,
-                    unselectedLabelColor: CharityConnectTheme.secondaryTextColor,
-                    indicatorColor: CharityConnectTheme.primaryColor,
-                    tabs: const [
-                      Tab(text: 'Upcoming Events'),
-                      Tab(text: 'Announcements')
-                    ],
-                  ),
-                  SizedBox(
-                    height: resizedHeight(context, 650), //3880/7),
-                    child: TabBarView(
-                      children: [
-                        Column(
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+                        child: Row(
                           children: [
-                            Padding(
-                              padding: const EdgeInsets.all(16.0),
-                              child: Text(
-                                'Upcoming Events',
-                                style: TextStyle(
-                                  fontSize: 24,
-                                  fontWeight: FontWeight.bold,
-                                  color: Colors.black87,
-                                ),
-                              ),
+                            PillChip(
+                              label: 'Any Time',
+                              selected: _timeFilter == _TimeFilter.any,
+                              onTap: () => setState(() => _timeFilter = _TimeFilter.any),
                             ),
-                            FutureBuilder<List<Map<String, dynamic>>>(
-                              future: fetchAnnouncements(),
-                              builder: (context, snapshot) {
-                                if (snapshot.connectionState == ConnectionState.waiting) {
-                                  return const Center(child: CircularProgressIndicator());
-                                }
-
-                                if (snapshot.hasError) {
-                                  return Center(child: Text('Error: ${snapshot.error}'));
-                                }
-
-                                final announcements = snapshot.data ?? [];
-
-                                if (announcements.isEmpty) {
-                                  return const Center(child: Text('No upcoming events'));
-                                }
-
-                                return Expanded(
-                                  child: ListView.builder(
-                                    shrinkWrap: true,
-                                    //physics: const NeverScrollableScrollPhysics(),
-                                    itemCount: announcements.length,
-                                    itemBuilder: (context, index) {
-                                      final item = announcements[index];
-                                      final imgUrl = item['url'];
-                                      final description = item['description'];
-                                      final timestamp = item['dateTime'] as Timestamp?;
-                                      final date = timestamp?.toDate();
-                                      final title = item['title'] ?? 'No title';
-                                      final eventId = item['id'];
-                                      final orgId = item['orgId'];
-                                      final orgName = item['orgName'];
-                                      final orgLocation = item['orgLocation'];
-
-                                      return StreamBuilder<DocumentSnapshot>(
-                                        stream:
-                                        FirebaseFirestore.instance
-                                            .collection('organizations')
-                                            .doc(orgId)
-                                            .collection('activities')
-                                            .doc(eventId)
-                                            .collection('participants')
-                                            .doc(FirebaseAuth.instance.currentUser?.uid)
-                                            .snapshots(),
-                                        builder: (context, joinSnapshot) {
-                                          final isJoined = joinSnapshot.data?.exists ?? false;
-
-                                          return Card(
-                                            margin: const EdgeInsets.all(8.0),
-                                            elevation: 2.0,
-                                            color:
-                                            isJoined
-                                                ? Colors.green.withOpacity(0.1)
-                                                : Colors.white,
-                                            shape: RoundedRectangleBorder(
-                                              borderRadius: BorderRadius.circular(12),
-                                              side: BorderSide(
-                                                color:
-                                                isJoined
-                                                    ? Colors.green
-                                                    : Colors.grey.withOpacity(0.3),
-                                                width: 1,
-                                              ),
-                                            ),
-                                            child: ListTile(
-                                              // leading: Icon(
-                                              //   isJoined ? Icons.check_circle : Icons.event,
-                                              //   color: isJoined ? Colors.green : Colors.grey,
-                                              // ),
-                                              title: Column(
-                                                crossAxisAlignment: CrossAxisAlignment.start,
-                                                children: [
-                                                  Text(
-                                                    orgName + ': ',
-                                                    maxLines: 3,
-                                                    overflow: TextOverflow.ellipsis,
-                                                    style: const TextStyle(
-                                                      fontWeight: FontWeight.bold,
-                                                      fontSize: 18,
-                                                    ),
-                                                  ),
-                                                  Text(
-                                                    title,
-                                                    textAlign: TextAlign.left,
-                                                    maxLines: 3,
-                                                    overflow: TextOverflow.ellipsis,
-                                                    style: const TextStyle(
-                                                      fontWeight: FontWeight.w600,
-                                                      fontSize: 17,
-                                                    ),
-                                                  ),
-                                                ],
-                                              ),
-                                              subtitle: Column(
-                                                crossAxisAlignment: CrossAxisAlignment.start,
-                                                children: [
-                                                  Text(
-                                                    date != null
-                                                        ? DateFormat.yMMMd().add_jm().format(date)
-                                                        : 'No timestamp',
-                                                  ),
-                                                  // if (orgName != null)
-                                                  //   Text(
-                                                  //     orgName,
-                                                  //     style: const TextStyle(
-                                                  //       fontWeight: FontWeight.w600,
-                                                  //     ),
-                                                  //   ),
-                                                  if (orgLocation != null)
-                                                    Text(
-                                                      orgLocation,
-                                                      style: TextStyle(
-                                                        color: Colors.grey[600],
-                                                        fontSize: 12,
-                                                      ),
-                                                    ),
-                                                ],
-                                              ),
-                                              isThreeLine: true,
-                                              trailing: Row(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  Container(
-                                                    padding: const EdgeInsets.symmetric(
-                                                      horizontal: 8,
-                                                      vertical: 4,
-                                                    ),
-                                                    decoration: BoxDecoration(
-                                                      color:
-                                                      isJoined ? Colors.green : Colors.grey,
-                                                      borderRadius: BorderRadius.circular(12),
-                                                    ),
-                                                    child: Text(
-                                                      isJoined ? 'Joined' : 'Not Joined',
-                                                      style: const TextStyle(
-                                                        color: Colors.white,
-                                                        fontSize: 12,
-                                                        fontWeight: FontWeight.bold,
-                                                      ),
-                                                    ),
-                                                  ),
-                                                  const SizedBox(width: 8),
-                                                  IconButton(
-                                                    icon: const Icon(Icons.arrow_forward_ios),
-                                                    onPressed: () {
-                                                      Navigator.push(
-                                                        context,
-                                                        MaterialPageRoute(
-                                                          builder:
-                                                              (context) => EventDetailPage(
-                                                            eventId: eventId,
-                                                            orgId: orgId,
-                                                            eventData: item,
-                                                          ),
-                                                        ),
-                                                      );
-                                                    },
-                                                  ),
-                                                ],
-                                              ),
-                                              onTap: () {
-                                                Navigator.push(
-                                                  context,
-                                                  MaterialPageRoute(
-                                                    builder:
-                                                        (context) => EventDetailPage(
-                                                      eventId: eventId,
-                                                      orgId: orgId,
-                                                      eventData: item,
-                                                    ),
-                                                  ),
-                                                );
-                                              },
-                                            ),
-                                          );
-                                        },
-                                      );
-                                    },
-                                  ),
-                                );
-                              },
+                            const SizedBox(width: 8),
+                            PillChip(
+                              label: 'This Week',
+                              selected: _timeFilter == _TimeFilter.week,
+                              onTap: () => setState(() => _timeFilter = _TimeFilter.week),
+                            ),
+                            const SizedBox(width: 8),
+                            PillChip(
+                              label: 'This Month',
+                              selected: _timeFilter == _TimeFilter.month,
+                              onTap: () => setState(() => _timeFilter = _TimeFilter.month),
                             ),
                           ],
-                        ), // Events tab
-                        AnnouncementsPage()
-                      ]
-                    )
-                  ),
-                ]
-              )
+                        ),
+                      ),
+                      Expanded(
+                        child: StreamBuilder<List<Map<String, dynamic>>>(
+                          stream: _events,
+                          builder: (context, snapshot) {
+                            if (snapshot.connectionState == ConnectionState.waiting) {
+                              return const Center(child: CircularProgressIndicator());
+                            }
+
+                            if (snapshot.hasError) {
+                              return EmptyState(icon: Icons.error_outline, message: 'Error: ${snapshot.error}');
+                            }
+
+                            final events = _applyTimeFilter(snapshot.data ?? []);
+
+                            if (events.isEmpty) {
+                              return const EmptyState(
+                                icon: Icons.event_busy,
+                                message: 'No upcoming events in this range.',
+                              );
+                            }
+
+                            return ListView.builder(
+                              padding: const EdgeInsets.only(top: 6, bottom: 16),
+                              itemCount: events.length,
+                              itemBuilder: (context, index) {
+                                final item = events[index];
+                                final timestamp = item['dateTime'] as Timestamp?;
+                                final title = item['title'] ?? 'No title';
+                                final eventId = item['id'];
+                                final orgId = item['orgId'];
+                                final orgName = item['orgName'];
+                                final orgLocation = item['orgLocation'];
+                                final orgUrl = item['orgUrl'];
+
+                                return StreamBuilder<DocumentSnapshot>(
+                                  stream:
+                                  Session.db
+                                      .collection('organizations')
+                                      .doc(orgId)
+                                      .collection('activities')
+                                      .doc(eventId)
+                                      .collection('participants')
+                                      .doc(Session.auth.currentUser?.uid)
+                                      .snapshots(),
+                                  builder: (context, joinSnapshot) {
+                                    final isJoined = joinSnapshot.data?.exists ?? false;
+
+                                    return EventCard(
+                                      title: title,
+                                      orgName: orgName,
+                                      dateTime: timestamp?.toDate(),
+                                      endDateTime: EventTime.endOf(Map<String, dynamic>.from(item)),
+                                      hostedBy: VolunteerService.hostedByLine(Map<String, dynamic>.from(item)),
+                                      location: orgLocation,
+                                      imageUrl: orgUrl,
+                                      isJoined: isJoined,
+                                      onTap: () {
+                                        Navigator.push(
+                                          context,
+                                          MaterialPageRoute(
+                                            builder:
+                                                (context) => EventDetailPage(
+                                              eventId: eventId,
+                                              orgId: orgId,
+                                              eventData: item,
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                    );
+                                  },
+                                );
+                              },
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  ), // Events tab
+                  const AnnouncementsPage(),
+                ],
+              ),
             ),
           ],
         ),
-      )
+      ),
     );
   }
 }

@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
-import 'package:rmhconnect/constants.dart';
+import 'package:rmhconnect/services/volunteer_service.dart';
+import 'package:rmhconnect/theme.dart';
+import 'package:rmhconnect/widgets/app_cards.dart';
+import 'package:rmhconnect/services/session.dart';
 
 class EventDetailPage extends StatefulWidget {
   final String eventId;
@@ -23,255 +27,398 @@ class EventDetailPage extends StatefulWidget {
 class _EventDetailPageState extends State<EventDetailPage> {
   bool isJoined = false;
   bool isLoading = true;
+  String? requestStatus; // pending / denied, or null when there is none
+  int? spotsLeft; // null = no limit
+
+  /// Live copy of the event (hosts, times, capacity), starting from what the
+  /// list passed in.
+  late Map<String, dynamic> _event = widget.eventData;
+  int _filled = 0;
+  final List<StreamSubscription> _subs = [];
+
+  String get _eventType => EventType.of(_event);
 
   @override
   void initState() {
     super.initState();
-    checkJoinStatus();
+    _listen();
   }
 
-  Future<void> checkJoinStatus() async {
-    final user = FirebaseAuth.instance.currentUser;
-    if (user == null) return;
-
-    try {
-      final joinDoc = await FirebaseFirestore.instance
-          .collection('organizations')
-          .doc(widget.orgId)
-          .collection('activities')
-          .doc(widget.eventId)
-          .collection('participants')
-          .doc(user.uid)
-          .get();
-
-      setState(() {
-        isJoined = joinDoc.exists;
-        isLoading = false;
-      });
-    } catch (e) {
-      print('Error checking join status: $e');
-      setState(() {
-        isLoading = false;
-      });
+  @override
+  void dispose() {
+    for (final s in _subs) {
+      s.cancel();
     }
+    super.dispose();
+  }
+
+  /// Keeps the page in step with the database: the event itself, who has a
+  /// spot, and this user's request, so changes by anyone show up at once.
+  void _listen() {
+    final user = Session.auth.currentUser;
+    final eventRef = VolunteerService.eventRef(widget.orgId, widget.eventId);
+
+    _subs.add(eventRef.snapshots().listen((snap) {
+      final data = snap.data();
+      if (data == null || !mounted) return;
+      setState(() {
+        _event = {...widget.eventData, ...data};
+        _updateSpotsLeft();
+      });
+    }));
+
+    _subs.add(eventRef.collection('participants').snapshots().listen((snap) {
+      if (!mounted) return;
+      setState(() {
+        _filled = snap.docs.length;
+        isJoined = user != null && snap.docs.any((d) => d.id == user.uid);
+        _updateSpotsLeft();
+        isLoading = false;
+      });
+    }, onError: (e) {
+      debugPrint('Error loading participants: $e');
+      if (mounted) setState(() => isLoading = false);
+    }));
+
+    if (user != null) {
+      _subs.add(VolunteerService.requests
+          .doc(VolunteerService.requestId(widget.eventId, user.uid))
+          .snapshots()
+          .listen((snap) {
+        if (!mounted) return;
+        final status = snap.data()?['status'] as String?;
+        setState(() =>
+            requestStatus = status == RequestStatus.approved ? null : status);
+      }, onError: (_) {}));
+    }
+  }
+
+  void _updateSpotsLeft() {
+    final cap = VolunteerService.capacityOf(_event);
+    spotsLeft = cap > 0 ? (cap - _filled).clamp(0, cap) : null;
+  }
+
+  /// Status is kept live by [_listen]; this just ends the loading state after
+  /// the user's own action.
+  Future<void> checkJoinStatus() async {
+    if (mounted) setState(() => isLoading = false);
+  }
+
+  void _snack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  /// For group events, asks for the group's name and size.
+  Future<({String name, int size})?> _askGroupDetails() async {
+    final nameCtrl = TextEditingController();
+    final sizeCtrl = TextEditingController(text: '5');
+    final formKey = GlobalKey<FormState>();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Your group'),
+        content: Form(
+          key: formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextFormField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(
+                    labelText: 'Group name (e.g. church, school, company)'),
+                validator: (v) =>
+                    (v == null || v.trim().isEmpty) ? 'Enter a group name' : null,
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: sizeCtrl,
+                keyboardType: TextInputType.number,
+                decoration:
+                    const InputDecoration(labelText: 'How many people?'),
+                validator: (v) {
+                  final n = int.tryParse(v?.trim() ?? '');
+                  return (n == null || n < 1) ? 'Enter a number' : null;
+                },
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel')),
+          ElevatedButton(
+            onPressed: () {
+              if (formKey.currentState!.validate()) {
+                Navigator.pop(context, true);
+              }
+            },
+            child: const Text('Send request'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return null;
+    return (name: nameCtrl.text.trim(), size: int.parse(sizeCtrl.text.trim()));
   }
 
   Future<void> toggleJoinEvent() async {
-    final user = FirebaseAuth.instance.currentUser;
+    final user = Session.auth.currentUser;
     if (user == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please log in to join events')),
-      );
+      _snack('Please log in to join events');
       return;
     }
 
-    setState(() {
-      isLoading = true;
-    });
-
     try {
-      final joinRef = FirebaseFirestore.instance
-          .collection('organizations')
-          .doc(widget.orgId)
-          .collection('activities')
-          .doc(widget.eventId)
-          .collection('participants')
-          .doc(user.uid);
-
-      if (isJoined) {
-        // Leave event
-        await joinRef.delete();
-        setState(() {
-          isJoined = false;
-          isLoading = false;
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('You have left the event')),
-        );
+      if (isJoined || requestStatus == RequestStatus.pending) {
+        setState(() => isLoading = true);
+        final wasJoined = isJoined;
+        await VolunteerService.withdraw(widget.orgId, widget.eventId);
+        _snack(wasJoined ? 'You have left the event' : 'Request cancelled');
       } else {
-        final joinDoc = await FirebaseFirestore.instance
-            .collection('users')
-            .doc(user.uid)
-            .get();
-        String name = joinDoc["name"] ?? "null";
-        String pfp = joinDoc["profileImageUrl"] ?? "null";
-        // Join event
-        await joinRef.set({
-          'userId': user.uid,
-          'joinedAt': FieldValue.serverTimestamp(),
-          'userEmail': user.email,
-          'name' : name,
-          'pfp' : pfp
-        });
-        setState(() {
-          isJoined = true;
-          isLoading = false;
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('You have joined the event!')),
+        ({String name, int size})? group;
+        if (_eventType == EventType.group) {
+          group = await _askGroupDetails();
+          if (group == null) return;
+        }
+        setState(() => isLoading = true);
+        await VolunteerService.requestToJoin(
+          orgId: widget.orgId,
+          eventId: widget.eventId,
+          eventData: _event,
+          groupName: group?.name,
+          groupSize: group?.size,
         );
+        _snack('Request sent! A staff member will review it.');
       }
+    } on CapacityFullException catch (e) {
+      _snack(e.message);
     } catch (e) {
-      setState(() {
-        isLoading = false;
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error: $e')),
-      );
+      _snack('Error: $e');
     }
+    await checkJoinStatus();
   }
+
+  ({String label, Color color, IconData icon}) get _statusBadge {
+    if (isJoined) {
+      return (label: 'Approved', color: CharityConnectTheme.successColor, icon: Icons.check_circle);
+    }
+    if (requestStatus == RequestStatus.pending) {
+      return (label: 'Pending', color: CharityConnectTheme.warningColor, icon: Icons.hourglass_top);
+    }
+    if (requestStatus == RequestStatus.denied) {
+      return (label: 'Not approved', color: CharityConnectTheme.errorColor, icon: Icons.block);
+    }
+    return (label: 'Not joined', color: CharityConnectTheme.secondaryTextColor, icon: Icons.info_outline);
+  }
+
+  bool get _isFull => spotsLeft != null && spotsLeft! <= 0;
+
+  String get _buttonLabel {
+    if (isJoined) return 'Leave Event';
+    if (requestStatus == RequestStatus.pending) return 'Cancel Request';
+    if (requestStatus == RequestStatus.denied) return 'Request not approved';
+    if (_isFull) return 'Event Full';
+    return _eventType == EventType.group ? 'Request Group Spot' : 'Request to Join';
+  }
+
+  bool get _buttonEnabled =>
+      !isLoading &&
+      (isJoined ||
+          requestStatus == RequestStatus.pending ||
+          (requestStatus == null && !_isFull));
 
   String _formatDateTime(Timestamp timestamp) {
     final date = timestamp.toDate();
-    return DateFormat('EEEE, MMMM d, yyyy · h:mm a').format(date);
+    return '${DateFormat('EEEE, MMMM d, yyyy').format(date)} · '
+        '${EventTime.timeRange(date, EventTime.endOf(_event))}';
+  }
+
+  Widget _infoRow(IconData icon, String label, String value) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.grey.shade200),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: CharityConnectTheme.primaryColor.withOpacity(0.10),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(icon, color: CharityConnectTheme.primaryColor, size: 18),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: CharityConnectTheme.secondaryTextColor,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  value,
+                  style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: CharityConnectTheme.textColor),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final eventData = widget.eventData;
+    final eventData = _event;
     final title = eventData['title'] ?? 'No Title';
     final description = eventData['description'] ?? 'No description available';
     final dateTime = eventData['dateTime'] as Timestamp?;
     final imageUrl = eventData['url'];
 
     return Scaffold(
-      appBar: AppBar(
-        backgroundColor: backgroundColor,
-        title: Text('Event Details', style: titling),
-        centerTitle: true,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          onPressed: () => Navigator.pop(context),
-        ),
-      ),
-      body: SingleChildScrollView(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Event Image
-            if (imageUrl != null && imageUrl.isNotEmpty)
-              Container(
-                width: double.infinity,
-                height: 200,
-                decoration: BoxDecoration(
-                  image: DecorationImage(
-                    image: NetworkImage(imageUrl),
-                    fit: BoxFit.cover,
-                  ),
-                ),
-              ),
-
-            Padding(
+      backgroundColor: CharityConnectTheme.backgroundColor,
+      body: CustomScrollView(
+        slivers: [
+          SliverAppBar(
+            backgroundColor: CharityConnectTheme.primaryColor,
+            pinned: true,
+            expandedHeight: (imageUrl != null && imageUrl.isNotEmpty) ? 200 : 0,
+            leading: const ImageBackButton(),
+            flexibleSpace: (imageUrl != null && imageUrl.isNotEmpty)
+                ? FlexibleSpaceBar(
+                    background: Image.network(imageUrl, fit: BoxFit.cover),
+                  )
+                : null,
+          ),
+          SliverToBoxAdapter(
+            child: Padding(
               padding: const EdgeInsets.all(16.0),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Title
-                  Text(
-                    title,
-                    style: const TextStyle(
-                      fontSize: 24,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.black87,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-
-                  // Date and Time
-                  if (dateTime != null) ...[
-                    Row(
-                      children: [
-                        const Icon(Icons.calendar_today, color: Colors.grey),
-                        const SizedBox(width: 8),
-                        Text(
-                          _formatDateTime(dateTime),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          title,
                           style: const TextStyle(
-                            fontSize: 16,
-                            color: Colors.grey,
+                            fontSize: 22,
+                            fontWeight: FontWeight.bold,
+                            color: CharityConnectTheme.textColor,
                           ),
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: _statusBadge.color,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(_statusBadge.icon, size: 13, color: Colors.white),
+                            const SizedBox(width: 4),
+                            Text(
+                              _statusBadge.label,
+                              style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w700),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                  if (dateTime != null) ...[
+                    _infoRow(Icons.calendar_today, 'Date & Time', _formatDateTime(dateTime)),
+                    const SizedBox(height: 10),
                   ],
-
-                   // Join Status Badge
-                   Row(
-                     children: [
-                       Icon(
-                         isJoined ? Icons.check_circle : Icons.cancel,
-                         color: isJoined ? Colors.green : Colors.orange,
-                         size: 24,
-                       ),
-                       const SizedBox(width: 8),
-                       Container(
-                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                         decoration: BoxDecoration(
-                           color: isJoined ? Colors.green : Colors.orange,
-                           borderRadius: BorderRadius.circular(20),
-                         ),
-                         child: Text(
-                           isJoined ? 'You have joined this event' : 'You have not joined this event',
-                           style: const TextStyle(
-                             color: Colors.white,
-                             fontWeight: FontWeight.bold,
-                           ),
-                         ),
-                       ),
-                     ],
-                   ),
-                  const SizedBox(height: 24),
-
-                  // Description
-                  const Text(
-                    'Description',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.black87,
+                  if (VolunteerService.hostsOf(eventData).isNotEmpty) ...[
+                    _infoRow(
+                      Icons.star_outline,
+                      'Hosted by',
+                      VolunteerService.hostsOf(eventData)
+                          .map((h) => '${h.name} (${VolunteerService.hostRoleLabel(h.role)})')
+                          .join('\n'),
                     ),
+                    const SizedBox(height: 10),
+                  ],
+                  _infoRow(
+                    _eventType == EventType.group ? Icons.groups_outlined : Icons.person_outline,
+                    'Type',
+                    EventType.label(_eventType),
+                  ),
+                  const SizedBox(height: 10),
+                  if (spotsLeft != null) ...[
+                    _infoRow(
+                      Icons.event_seat_outlined,
+                      'Spots left',
+                      _isFull
+                          ? 'Full'
+                          : '$spotsLeft ${EventType.spotNoun(_eventType, spotsLeft!)}',
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  if (requestStatus == RequestStatus.pending && !isJoined) ...[
+                    const Text(
+                      'Your request has been sent. A staff member will review it soon.',
+                      style: TextStyle(fontSize: 14, color: CharityConnectTheme.secondaryTextColor),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  const SizedBox(height: 14),
+                  const Text(
+                    'About This Event',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: CharityConnectTheme.textColor),
                   ),
                   const SizedBox(height: 8),
                   Text(
                     description,
-                    style: const TextStyle(
-                      fontSize: 16,
-                      color: Colors.black54,
-                      height: 1.5,
-                    ),
+                    style: const TextStyle(fontSize: 14.5, color: CharityConnectTheme.secondaryTextColor, height: 1.5),
                   ),
                   const SizedBox(height: 32),
-
-                  // Join/Leave Button
                   SizedBox(
                     width: double.infinity,
                     height: 50,
                     child: ElevatedButton(
-                      onPressed: isLoading ? null : toggleJoinEvent,
+                      onPressed: _buttonEnabled ? toggleJoinEvent : null,
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: isJoined ? Colors.red : backgroundColor,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8),
-                        ),
+                        backgroundColor: (isJoined || requestStatus == RequestStatus.pending)
+                            ? CharityConnectTheme.errorColor
+                            : CharityConnectTheme.primaryColor,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                       ),
                       child: isLoading
-                          ? const CircularProgressIndicator(color: Colors.white)
+                          ? const SizedBox(
+                              width: 22,
+                              height: 22,
+                              child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5),
+                            )
                           : Text(
-                              isJoined ? 'Leave Event' : 'Join Event',
-                              style: const TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.white,
-                              ),
+                              _buttonLabel,
+                              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
                             ),
                     ),
                   ),
                 ],
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
-} 
+}

@@ -1,8 +1,10 @@
+import 'package:rmhconnect/services/volunteer_service.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:rmhconnect/constants.dart';
 import 'package:rmhconnect/theme.dart';
+import 'package:rmhconnect/services/session.dart';
 
 enum SampleItem { itemOne, itemTwo, itemThree }
 
@@ -51,7 +53,7 @@ class _EventsState extends State<Events> {
 
   Future<void> _createEvents(String orgName, String title, String description, DateTime date, TimeOfDay time) async {
     try {
-      final orgQuery = await FirebaseFirestore.instance
+      final orgQuery = await Session.db
           .collection('organizations')
           .where('name', isEqualTo: orgName)
           .limit(1)
@@ -72,15 +74,23 @@ class _EventsState extends State<Events> {
       );
       final timestamp = Timestamp.fromDate(combinedDateTime);
 
-      final eventRef = await FirebaseFirestore.instance
+      final activityRef = Session.db
           .collection('organizations')
           .doc(orgDocId)
           .collection('activities')
-          .doc(widget.eventID)
-          .update({
+          .doc(widget.eventID);
+      // Keep the event's length when its start moves.
+      final current = (await activityRef.get()).data();
+      final oldStart = EventTime.startOf(current);
+      final oldEnd = EventTime.endOf(current);
+      final length = (oldStart != null && oldEnd != null)
+          ? oldEnd.difference(oldStart)
+          : EventTime.defaultLength;
+      await activityRef.update({
         'title': namecontrol.text.trim(),
         'description': descripcontrol.text.trim(),
         'dateTime': _selectedDate,
+        'endDateTime': Timestamp.fromDate(_selectedDate.add(length)),
       });
       //await eventRef.update({'id': eventRef.id});
       print("Activity added successfully.");
@@ -102,7 +112,7 @@ class _EventsState extends State<Events> {
 
   Future<void> deleteEventByUid(String orgName, String uid) async {
     try {
-      final orgQuery = await FirebaseFirestore.instance
+      final orgQuery = await Session.db
           .collection('organizations')
           .where('name', isEqualTo: orgName)
           .limit(1)
@@ -115,7 +125,7 @@ class _EventsState extends State<Events> {
 
       final orgId = orgQuery.docs.first.id;
 
-      final eventRef = FirebaseFirestore.instance
+      final eventRef = Session.db
           .collection('organizations')
           .doc(orgId)
           .collection('activities')
@@ -196,7 +206,7 @@ class _EventsState extends State<Events> {
                     }
                   }
                   if (item == SampleItem.itemTwo) {
-                    Navigator.pushReplacementNamed(context, '/admin_view_events', arguments: {"orgid" : widget.orgName, "eventid" : widget.eventID});
+                    Navigator.pushNamed(context, '/admin_view_events', arguments: {"orgid" : widget.orgName, "eventid" : widget.eventID});
                   }
                   if (item == SampleItem.itemOne) {
                     descripcontrol.text = widget.evdescrip;
@@ -352,7 +362,7 @@ class _EventsState extends State<Events> {
                   ),
                   const PopupMenuItem(
                     value: SampleItem.itemTwo,
-                    child: Text('View Participants'),
+                    child: Text('Sign-ups & Requests'),
                   ),
                   const PopupMenuItem(
                     value: SampleItem.itemThree,

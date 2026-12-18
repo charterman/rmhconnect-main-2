@@ -9,6 +9,10 @@ final TextStyle titling = TextStyle(fontSize:32, color: Colors.white, fontWeight
 final TextStyle titlingblck = TextStyle(fontSize:32, color: Colors.black, fontWeight: FontWeight.bold);
 final TextStyle versionStyley = TextStyle(color: Colors.black.withOpacity(0.5), fontSize: 32);
 final TextStyle titleStyley = TextStyle(fontSize: 32);
+/// Profile photo uploads are turned off for now: opening the photo picker
+/// crashed the app on iOS (Info.plist has no NSPhotoLibraryUsageDescription).
+const bool kPhotoUploadsEnabled = false;
+
 bool? signIn = false;
 String username = "username";
 String role = "role";

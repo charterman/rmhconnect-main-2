@@ -1,7 +1,10 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:rmhconnect/screens/Events.dart';
+import 'package:rmhconnect/screens/admins/volunteer_profile_page.dart';
 import 'package:rmhconnect/theme.dart';
+import 'package:rmhconnect/widgets/app_cards.dart';
+import 'package:rmhconnect/widgets/volunteer_widgets.dart';
+import 'package:rmhconnect/services/session.dart';
 
 class memberlist extends StatelessWidget {
   final String pfp;
@@ -9,7 +12,10 @@ class memberlist extends StatelessWidget {
   final String ? org;
   final String name;
   final String role;
-  const memberlist({super.key, required this.name, required this.role, required this.pfp, required this.uid, this.org});
+  final String volunteerId;
+  final bool redFlag;
+  final bool isOffline;
+  const memberlist({super.key, required this.name, required this.role, required this.pfp, required this.uid, this.org, this.volunteerId = '', this.redFlag = false, this.isOffline = false});
 
   @override
   Widget build(BuildContext context) {
@@ -22,25 +28,31 @@ class memberlist extends StatelessWidget {
           borderRadius: BorderRadius.circular(25.0),
         ),
         color: CharityConnectTheme.cardColor,
-        child: Padding(
+        child: InkWell(
+          onTap: () => VolunteerProfilePage.open(context, uid),
+          child: Padding(
           padding: const EdgeInsets.all(16.0),
           child: Row(
               children: [
-                CircleAvatar(
-                  radius: 30,
-                  // backgroundImage: NetworkImage(pfp),
-                  backgroundImage: AssetImage(pfp),
-                  backgroundColor: Colors.white,
-                ),
+                const PersonAvatar(radius: 30),
                 SizedBox(width: 15),
-                Column(
-                    children: [
-                      Text(name, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
-                      Text(role, style: const TextStyle(fontSize: 18, fontStyle: FontStyle.italic)),
-                    ]
+                Expanded(
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(name, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold), overflow: TextOverflow.ellipsis),
+                        Text(isOffline ? '$role · offline' : role, style: const TextStyle(fontSize: 16, fontStyle: FontStyle.italic)),
+                        if (volunteerId.isNotEmpty || redFlag) ...[
+                          const SizedBox(height: 4),
+                          Wrap(spacing: 6, children: [
+                            if (volunteerId.isNotEmpty) VolunteerIdChip(volunteerId),
+                            if (redFlag) const RedFlagBadge(),
+                          ]),
+                        ],
+                      ]
+                  ),
                 ),
-                Spacer(),
-                if (role == "user")
+                if (role == "user" && !isOffline)
                   PopupMenuButton<SampleItem>(
                     icon: const Icon(Icons.more_horiz,
                         color: Colors.black, size: 30),
@@ -50,14 +62,14 @@ class memberlist extends StatelessWidget {
                         value: SampleItem.itemOne,
                         onTap: () async {
                           String? moveorg = org ?? " ";
-                          final doc = await FirebaseFirestore.instance.collection('users').doc(uid).get();
+                          final doc = await Session.db.collection('users').doc(uid).get();
                           Map<String, dynamic> currentRole = {};
                           final data = doc.data();
                           if (data != null && data['role'] is Map) {
                             currentRole = Map<String, dynamic>.from(data['role']);
                           }
                           currentRole[moveorg] = "admin";
-                          await FirebaseFirestore.instance
+                          await Session.db
                               .collection('users')
                               .doc(uid)
                               .update({
@@ -78,14 +90,14 @@ class memberlist extends StatelessWidget {
                         value: SampleItem.itemOne,
                         onTap: () async {
                           String? moveorg = org ?? " ";
-                          final doc = await FirebaseFirestore.instance.collection('users').doc(uid).get();
+                          final doc = await Session.db.collection('users').doc(uid).get();
                           Map<String, dynamic> currentRole = {};
                           final data = doc.data();
                           if (data != null && data['role'] is Map) {
                             currentRole = Map<String, dynamic>.from(data['role']);
                           }
                           currentRole[moveorg] = "user";
-                          await FirebaseFirestore.instance
+                          await Session.db
                               .collection('users')
                               .doc(uid)
                               .update({
@@ -98,6 +110,7 @@ class memberlist extends StatelessWidget {
                   ),
               ]
 
+          ),
           ),
         ),
 

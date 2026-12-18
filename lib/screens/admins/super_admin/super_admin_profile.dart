@@ -3,8 +3,11 @@ import 'package:dropdown_search/dropdown_search.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:rmhconnect/constants.dart';
+import 'package:rmhconnect/services/user_id_service.dart';
 import 'package:rmhconnect/screens/ProfilePhoto.dart';
+import 'package:rmhconnect/widgets/account_settings_sheet.dart';
 import 'package:rmhconnect/screens/admins/super_admin/super_admin_memberlist.dart';
+import 'package:rmhconnect/services/session.dart';
 
 class SuperAdminProfile extends StatefulWidget {
   const SuperAdminProfile({super.key});
@@ -21,6 +24,7 @@ class _SuperAdminProfileState extends State<SuperAdminProfile> {
   String name = '';
   String role = '';
   String email = '';
+  String userId = '';
   String location = '';
   late TextEditingController namecontrol = TextEditingController();
   late TextEditingController rolecontrol = TextEditingController();
@@ -28,14 +32,14 @@ class _SuperAdminProfileState extends State<SuperAdminProfile> {
   @override
   void initState(){
     super.initState();
-    user = FirebaseAuth.instance.currentUser;
+    user = Session.auth.currentUser;
     init();
   }
 
   Future<void> init() async{
-    final user = FirebaseAuth.instance.currentUser;
+    final user = Session.auth.currentUser;
     if (user != null) {
-      final userDoc = await FirebaseFirestore.instance
+      final userDoc = await Session.db
           .collection('users')
           .doc(user.uid)
           .get();
@@ -55,41 +59,19 @@ class _SuperAdminProfileState extends State<SuperAdminProfile> {
         }
         informationLoaded = true;
       });
+      try {
+        final id = await UserIdService.ensureUserId(user.uid);
+        if (mounted && id != null) setState(() => userId = id);
+      } catch (_) {}
     }
 
   }
 
-  Future<String> _promptForPassword() async {
-    String password = '';
-    await showDialog(
-      context: context,
-      builder: (context) {
-        final controller = TextEditingController();
-        return AlertDialog(
-          title: Text('Re-enter your password'),
-          content: TextField(
-            controller: controller,
-            obscureText: true,
-            decoration: InputDecoration(hintText: 'Password'),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                password = controller.text;
-                Navigator.of(context).pop();
-              },
-              child: Text('Confirm'),
-            ),
-          ],
-        );
-      },
-    );
-    return password;
-  }
+
 
   Future<void> loadOrgNames() async {
     final snapshot =
-    await FirebaseFirestore.instance.collection('organizations').get();
+    await Session.db.collection('organizations').get();
     final names = snapshot.docs
         .map((doc) => doc.data()['name'] as String?)
         .whereType<String>()
@@ -103,62 +85,12 @@ class _SuperAdminProfileState extends State<SuperAdminProfile> {
   }
 
 
-  void _showSettingsMenu() async {
-    final action = await showModalBottomSheet<String>(
-      context: context,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: Icon(Icons.logout),
-              title: Text('Logout'),
-              onTap: () => Navigator.pop(context, 'logout'),
-            ),
-            ListTile(
-              leading: Icon(Icons.delete, color: Colors.red),
-              title: Text(
-                'Delete Account',
-                style: TextStyle(color: Colors.red),
-              ),
-              onTap: () => Navigator.pop(context, 'delete'),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (action == 'logout') {
-      await FirebaseAuth.instance.signOut();
-      if (mounted) Navigator.pushReplacementNamed(context, '/welcome');
-    } else if (action == 'delete') {
-      try {
-        // Re-authenticate the user
-        final credential = EmailAuthProvider.credential(
-          email: user!.email!,
-          password: await _promptForPassword(), // You’ll implement this function
-        );
-        await user?.reauthenticateWithCredential(credential);
-
-        await user?.delete();
-
-        await FirebaseFirestore.instance
-            .collection('users')
-            .doc(user?.uid)
-            .delete();
-
-        if (mounted) Navigator.pushReplacementNamed(context, '/welcome');
-      } catch (e) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text("Failed to delete account. Try again.")),
-        );
-      }
-    }
-  }
+  void _showSettingsMenu() => showAccountSettingsSheet(context);
 
   Future<void> updateUserLocationInFirebase(String newLocation) async {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final uid = Session.auth.currentUser?.uid;
     if (uid != null) {
-      await FirebaseFirestore.instance
+      await Session.db
           .collection('users')
           .doc(uid)
           .update({'location': newLocation});
@@ -167,7 +99,7 @@ class _SuperAdminProfileState extends State<SuperAdminProfile> {
 
   Future<void> addAdmin(String email) async {
     try {
-      await FirebaseFirestore.instance.collection('admins').add({
+      await Session.db.collection('admins').add({
         'email': email,
       });
       print('Admin with email "$email" added successfully.');
@@ -271,6 +203,7 @@ class _SuperAdminProfileState extends State<SuperAdminProfile> {
                               Text(name, style: mytextnormal),
                               Text(role, style: mytextnormal),
                               Text(email, style: TextStyle(fontSize: 18, decoration: TextDecoration.underline)),
+                              if (userId.isNotEmpty) SelectableText('ID: $userId', style: mytextnormal),
                               Text(location, style: mytextnormal),
                             ]
                         )
@@ -333,7 +266,7 @@ class _SuperAdminProfileState extends State<SuperAdminProfile> {
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(10, 10, 10, 0),
                   child: StreamBuilder<QuerySnapshot>(
-                    stream: FirebaseFirestore.instance
+                    stream: Session.db
                         .collection('users')
                         .where('location', isEqualTo: location)
                         .where('role', isEqualTo: 'admin') // <-- Filter for admins only

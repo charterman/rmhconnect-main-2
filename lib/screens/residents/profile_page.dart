@@ -1,17 +1,21 @@
 import 'dart:io';
 
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:rmhconnect/constants.dart';
 import 'package:rmhconnect/screens/ProfilePhoto.dart';
 import 'package:rmhconnect/screens/residents/org_get_info_past.dart';
 import 'package:rmhconnect/screens/residents/org_get_info.dart';
+import 'package:rmhconnect/screens/messages/new_message_page.dart';
 import 'package:rmhconnect/theme.dart';
+import 'package:rmhconnect/services/user_id_service.dart';
+import 'package:rmhconnect/screens/residents/tutorial_page.dart';
+import 'package:rmhconnect/widgets/app_cards.dart';
+import 'package:rmhconnect/widgets/account_settings_sheet.dart';
 
 import 'discovery.dart';
+import 'package:rmhconnect/services/session.dart';
 
 class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
@@ -26,6 +30,9 @@ class _ProfilePageState extends State<ProfilePage> {
   String name = '';
   dynamic role; // Can be a String (e.g. 'admin') or a Map (e.g. {'Springfield': 'admin'})
   String email = '';
+  String userId = '';
+  num hoursVolunteered = 0;
+  int shiftsCompleted = 0;
   String location = '';
   bool locationPressed = false;
   List<String> orgNames = [];
@@ -39,7 +46,7 @@ class _ProfilePageState extends State<ProfilePage> {
   @override
   void initState(){
     super.initState();
-    user = FirebaseAuth.instance.currentUser;
+    user = Session.auth.currentUser;
     init();
     //look thru user profile, get field, fills joinedOrgs
     fillJoinedOrgs();
@@ -49,9 +56,9 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 
   Future<void> fillJoinedOrgs() async{
-    final user = FirebaseAuth.instance.currentUser;
+    final user = Session.auth.currentUser;
 
-    final joinedOrgs = await FirebaseFirestore.instance // Fetch
+    final joinedOrgs = await Session.db // Fetch
         .collection('users')
         .doc(user?.uid)
         .get();
@@ -59,7 +66,7 @@ class _ProfilePageState extends State<ProfilePage> {
     final tempJoinedOrgs = joinedOrgs.data()?['orgs'] ?? []; // ??[] makes empty list
 
     for (int i = 0; i < tempJoinedOrgs.length; i++){
-      final querySnapshot = await FirebaseFirestore.instance.collection("organizations").where('name', isEqualTo: tempJoinedOrgs[i]).get();
+      final querySnapshot = await Session.db.collection("organizations").where('name', isEqualTo: tempJoinedOrgs[i]).get();
       for (var docSnapshot in querySnapshot.docs) {
         setState(() {
           joinedOrganizations.add(docSnapshot.data());
@@ -69,9 +76,9 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 
   Future<void> init() async{
-    final user = FirebaseAuth.instance.currentUser;
+    final user = Session.auth.currentUser;
     if (user != null) {
-      final userDoc = await FirebaseFirestore.instance
+      final userDoc = await Session.db
           .collection('users')
           .doc(user.uid)
           .get();
@@ -81,7 +88,7 @@ class _ProfilePageState extends State<ProfilePage> {
           profileImageUrl = userDoc['profileImageUrl'];
         }catch(e){
           profileImageUrl = null;
-          FirebaseFirestore.instance
+          Session.db
               .collection('users')
               .doc(user.uid)
               .update({
@@ -102,6 +109,8 @@ class _ProfilePageState extends State<ProfilePage> {
             role = '';
           }
           email = userDoc['email'];
+          hoursVolunteered = (userDoc.data()?['hoursVolunteered'] as num?) ?? 0;
+          shiftsCompleted = (userDoc.data()?['shiftsCompleted'] as num?)?.toInt() ?? 0;
           location = userDoc['location'];
           loadOrgNames();
         }catch(e){
@@ -112,48 +121,21 @@ class _ProfilePageState extends State<ProfilePage> {
         }
         informationLoaded = true;
       });
+      _loadUserId(user.uid);
     }
 
   }
 
-  Future<String> _promptForPassword() async {
-    String password = '';
-    await showDialog(
-      context: context,
-      builder: (context) {
-        final controller = TextEditingController();
-        return AlertDialog(
-          title: Text('Re-enter your password'),
-          content: TextField(
-            controller: controller,
-            obscureText: true,
-            decoration: InputDecoration(hintText: 'Password'),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                Navigator.of(context).pop();
-              },
-              child: Text('Cancel'),
-            ),
-            TextButton(
-              onPressed: () {
-                password = controller.text;
-                Navigator.of(context).pop();
-              },
-              child: Text('Confirm'),
-            ),
-          ],
-        );
-      },
-    );
-    return password;
+  Future<void> _loadUserId(String uid) async {
+    try {
+      final id = await UserIdService.ensureUserId(uid);
+      if (mounted && id != null) setState(() => userId = id);
+    } catch (_) {}
   }
-
 
   Future<void> loadOrgNames() async {
     final snapshot =
-    await FirebaseFirestore.instance.collection('organizations').get();
+    await Session.db.collection('organizations').get();
     final names = snapshot.docs
         .map((doc) => doc.data()['name'] as String?)
         .whereType<String>()
@@ -166,58 +148,10 @@ class _ProfilePageState extends State<ProfilePage> {
     });
   }
 
-  void _showSettingsMenu() async {
-    final action = await showModalBottomSheet<String>(
-      context: context,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: Icon(Icons.logout),
-              title: Text('Logout'),
-              onTap: () => Navigator.pop(context, 'logout'),
-            ),
-            ListTile(
-              leading: Icon(Icons.delete, color: Colors.red),
-              title: Text(
-                'Delete Account',
-                style: TextStyle(color: Colors.red),
-              ),
-              onTap: () => Navigator.pop(context, 'delete'),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (action == 'logout') {
-      await FirebaseAuth.instance.signOut();
-      if (mounted) Navigator.pushReplacementNamed(context, '/welcome');
-    } else if (action == 'delete') {
-      try {
-        // Re-authenticate the user
-        final credential = EmailAuthProvider.credential(
-          email: user!.email!,
-          password: await _promptForPassword(), // You’ll implement this function
-        );
-        await user?.reauthenticateWithCredential(credential);
-
-        await user?.delete();
-
-        await FirebaseFirestore.instance
-            .collection('users')
-            .doc(user?.uid)
-            .delete();
-
-        if (mounted) Navigator.pushReplacementNamed(context, '/welcome');
-      } catch (e) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text("Failed to delete account. Try again.")),
-        );
-      }
-
-    }
-  }
+  void _showSettingsMenu() => showAccountSettingsSheet(
+        context,
+        onReplayTutorial: () => TutorialPage.open(context),
+      );
 
 
   Future<void> _saveProfile() async {
@@ -244,7 +178,7 @@ class _ProfilePageState extends State<ProfilePage> {
         updateData['profileImageUrl'] = profileImageUrl;
       }
 
-      await FirebaseFirestore.instance
+      await Session.db
           .collection('users')
           .doc(user!.uid)
           .update(updateData);
@@ -265,6 +199,12 @@ class _ProfilePageState extends State<ProfilePage> {
 
 
   Future<void> _pickImage() async {
+    if (!kPhotoUploadsEnabled) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Changing your photo is temporarily unavailable.')),
+      );
+      return;
+    }
     final picker = ImagePicker();
     final picked = await picker.pickImage(
       source: ImageSource.gallery,
@@ -282,7 +222,7 @@ class _ProfilePageState extends State<ProfilePage> {
     if (_imageFile == null || user == null) return null;
 
     try {
-      final storageRef = FirebaseStorage.instance.ref().child(
+      final storageRef = Session.storage.ref().child(
         'profile_images/${user!.uid}/${DateTime.now().millisecondsSinceEpoch}.jpg',
       );
 
@@ -311,27 +251,26 @@ class _ProfilePageState extends State<ProfilePage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+        backgroundColor: CharityConnectTheme.backgroundColor,
         appBar: AppBar(
             automaticallyImplyLeading: false,
-            backgroundColor: backgroundColor,
+            backgroundColor: CharityConnectTheme.primaryColor,
             title: Text("My Profile", style: titling),
             centerTitle: true,
             actions: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(0,0,30,0),
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    Container(
-                        width: 40,
-                        height: 40,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: Colors.blue,
-                        )
+                padding: const EdgeInsets.only(right: 12),
+                child: IconButton(
+                  icon: Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: Colors.white.withOpacity(0.20),
                     ),
-                    IconButton(icon: Icon(Icons.settings), onPressed: _showSettingsMenu),
-                  ],
+                    child: const Icon(Icons.settings, color: Colors.white, size: 20),
+                  ),
+                  onPressed: _showSettingsMenu,
                 ),
               ),
             ]
@@ -341,39 +280,58 @@ class _ProfilePageState extends State<ProfilePage> {
                 children: [
                   informationLoaded ?
                   Container(
-                    //children: [
-                    child: Column(
-                      children: [
-                        SizedBox(height: 20),
-                        Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                            children: [
+                    color: CharityConnectTheme.primaryColor,
+                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+                    width: double.infinity,
+                    child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
                               GestureDetector(
                                   onTap: _pickImage,
-                                  child:
-                                  profileImageUrl != null
-                                      ? CircleAvatar(
-                                      radius: 50,
-                                      backgroundImage: NetworkImage(profileImageUrl!)
+                                  child: Profilephoto(
+                                    pfp: "assets/images/person-icon.png",
+                                    imageUrl: profileImageUrl,
+                                    radius: 40,
                                   )
-                                      : Profilephoto(pfp: "assets/images/person-icon.png")
                               ),
-                              Column(
-                                  children: [
-                                    Text(name, style: mytextnormal),
-                                    Text(_getRoleDisplayString(), style: mytextnormal),
-                                    Text(email, style: TextStyle(fontSize: 18, decoration: TextDecoration.underline)),
-                                  ]
-                              )
-                            ]
-                        ),
-                      ],
+                              const SizedBox(width: 16),
+                              Expanded(
+                                child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(name, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700, color: Colors.white)),
+                                      const SizedBox(height: 4),
+                                      Text(_getRoleDisplayString(), style: const TextStyle(fontSize: 13, color: Colors.white70)),
+                                      const SizedBox(height: 4),
+                                      Text(email, style: const TextStyle(fontSize: 13, color: Colors.white70), overflow: TextOverflow.ellipsis),
+                                      if (userId.isNotEmpty) ...[
+                                        const SizedBox(height: 4),
+                                        SelectableText('ID: $userId', style: const TextStyle(fontSize: 13, color: Colors.white70)),
+                                      ],
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        '${hoursVolunteered % 1 == 0 ? hoursVolunteered.toInt() : hoursVolunteered.toStringAsFixed(1)} hours · $shiftsCompleted ${shiftsCompleted == 1 ? 'shift' : 'shifts'}',
+                                        style: const TextStyle(fontSize: 13, color: Colors.white, fontWeight: FontWeight.w600),
+                                      ),
+                                    ]
+                                ),
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.mail_outline, color: Colors.white),
+                                tooltip: 'Message a user',
+                                onPressed: () {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(builder: (context) => const NewMessagePage()),
+                                  );
+                                },
+                              ),
+                        ]
                     ),
-                    //]
                   )
                       : Center(child: CircularProgressIndicator()),
 
-                  SizedBox(height: 30),
+                  SizedBox(height: 20),
 
                   DefaultTabController(
                     length: 2,
@@ -395,61 +353,39 @@ class _ProfilePageState extends State<ProfilePage> {
                             children: [
                               // Organizations Tab
                               joinedOrganizations.isEmpty
-                                  ? Center(child: Text('No organizations joined yet'))
+                                  ? const EmptyState(icon: Icons.groups_outlined, message: 'No organizations joined yet.')
                                   : ListView.builder(
                                 itemCount: joinedOrganizations.length,
                                 itemBuilder: (context, index) {
                                   final org = joinedOrganizations[index];
                                   final discoveryName = org['name'];
                                   final discoveryPhoto = org['url'];
-                                  return Discovery(name: discoveryName, photo: discoveryPhoto);
-                                  // return Card(
-                                  //   margin: EdgeInsets.symmetric(vertical: 8),
-                                  //   child: ListTile(
-                                  //     leading: Icon(Icons.business, color: CharityConnectTheme.primaryColor),
-                                  //     title: Text(org['name'].toUpperCase() ?? 'Organization'),
-                                  //     subtitle: Text(org['address'] ?? 'No address'),
-                                  //     onTap: () {
-                                  //       Navigator.pushNamed(
-                                  //         context,
-                                  //         '/organization_detail',
-                                  //         arguments: {
-                                  //           'orgId': org['orgId'],
-                                  //           'orgData': org,
-                                  //         },
-                                  //       );
-                                  //     },
-                                  //   ),
-                                  // ); ret
-                                  return Discovery(name: discoveryName, photo: discoveryPhoto);
+                                  final discoveryInfo = org['info'];
+                                  return Discovery(name: discoveryName, photo: discoveryPhoto, info: discoveryInfo);
                                 },
                               ),
                               // Upcoming Activities Tab
                               Column(
                                 children: [
                                   Padding(
-                                    padding: const EdgeInsets.symmetric(vertical: 8.0, horizontal: 5.0),
+                                    padding: const EdgeInsets.symmetric(vertical: 10.0, horizontal: 12.0),
                                     child: Row(
                                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                       children: [
-                                        //const Text('My Joined Events', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                                        ElevatedButton(
-                                          onPressed: (){
-                                            setState((){
-                                              showPastEvents = false;
-                                            });
-                                          },
-                                          child: Text('My Joined Events', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-
-                                        ),
-                                        ElevatedButton(
-                                            onPressed: (){
-                                              setState((){
-                                                showPastEvents = true;
-
-                                              });
-                                            },
-                                            child: Text('Past Events', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold))
+                                        Row(
+                                          children: [
+                                            PillChip(
+                                              label: 'Joined',
+                                              selected: !showPastEvents,
+                                              onTap: () => setState(() => showPastEvents = false),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            PillChip(
+                                              label: 'Past',
+                                              selected: showPastEvents,
+                                              onTap: () => setState(() => showPastEvents = true),
+                                            ),
+                                          ],
                                         ),
                                         IconButton(
                                           onPressed: () {

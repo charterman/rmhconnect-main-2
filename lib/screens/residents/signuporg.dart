@@ -1,9 +1,9 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
-import '../../constants.dart';
 import '../../theme.dart';
+import 'package:rmhconnect/widgets/app_cards.dart';
+import 'package:rmhconnect/services/session.dart';
 
 class Signuporg extends StatefulWidget {
   final String photor;
@@ -28,8 +28,8 @@ class _SignuporgState extends State<Signuporg> {
 
   }
   Future <void> Checkorg() async{
-    final db = FirebaseFirestore.instance;
-    final userid = FirebaseAuth.instance.currentUser!.uid;
+    final db = Session.db;
+    final userid = Session.auth.currentUser!.uid;
     final user = db.collection('users').doc(userid).get();
     user.then(
         (DocumentSnapshot doc) {
@@ -55,108 +55,88 @@ class _SignuporgState extends State<Signuporg> {
 
   }
 
+  void _toggleFollow() {
+    final db = Session.db;
+    final docRef = db.collection('users').doc(Session.auth.currentUser!.uid);
+    if (joined == false) {
+      docRef.update({'orgs': FieldValue.arrayUnion([widget.namee])});
+      setState(() {
+        joined = true;
+        button = "Leave";
+      });
+    } else {
+      docRef.update({'orgs': FieldValue.arrayRemove([widget.namee])});
+      setState(() {
+        joined = false;
+        button = "Join";
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-        appBar: AppBar(
-          title: Tooltip(
-            message: widget.namee,
-            child: Text(
-              widget.namee,
-              style: titling,
-              softWrap: true,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+      backgroundColor: CharityConnectTheme.backgroundColor,
+      body: CustomScrollView(
+        slivers: [
+          SliverAppBar(
+            backgroundColor: CharityConnectTheme.primaryColor,
+            pinned: true,
+            expandedHeight: 220,
+            leading: const ImageBackButton(),
+            flexibleSpace: FlexibleSpaceBar(
+              background: Image.network(widget.photor, fit: BoxFit.cover),
             ),
           ),
-          centerTitle: true,
-          bottom: PreferredSize(
-            preferredSize: const Size.fromHeight(90),
-            child: Container(
-              height: 80,
-              color: Colors.white,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Row(
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.all(16.0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(
-                    child: Text(
-                      "Follow the ${widget.namee} branch",
-                      style: mytextmed,
-                      softWrap: true,
-                    ),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          widget.namee,
+                          style: const TextStyle(
+                            fontSize: 22,
+                            fontWeight: FontWeight.bold,
+                            color: CharityConnectTheme.textColor,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      ElevatedButton(
+                        onPressed: _toggleFollow,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: joined ? Colors.white : CharityConnectTheme.primaryColor,
+                          foregroundColor: joined ? CharityConnectTheme.primaryColor : Colors.white,
+                          side: joined ? const BorderSide(color: CharityConnectTheme.primaryColor) : null,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+                          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
+                        ),
+                        child: Text(button, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                      ),
+                    ],
                   ),
-                  SizedBox(width: 10),
-                  ElevatedButton(
-                    onPressed: () {
-                      if(joined == false) {
-                        final db = FirebaseFirestore.instance;
-                        final docRef = db.collection('users').doc(
-                            FirebaseAuth.instance.currentUser!.uid);
-                        docRef.update({
-                          'orgs': FieldValue.arrayUnion([widget.namee])
-                        });
-                        setState(() {
-                          joined = true;
-                          button = "Leave";
-                        });
-                      }
-                      else{
-                        final db = FirebaseFirestore.instance;
-                        final docRef = db.collection('users').doc(
-                            FirebaseAuth.instance.currentUser!.uid);
-                        docRef.update({
-                          'orgs': FieldValue.arrayRemove([widget.namee])
-                        });
-                        setState(() {
-                          joined = false;
-                          button = "Join";
-                        });
-                      }
-                    },
-                    child: Text(button, style: const TextStyle(fontSize: 20, color: Colors.white),),
+                  const SizedBox(height: 20),
+                  const Text(
+                    'About',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: CharityConnectTheme.textColor),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    widget.linfo,
+                    style: const TextStyle(fontSize: 14.5, color: CharityConnectTheme.secondaryTextColor, height: 1.5),
                   ),
                 ],
               ),
             ),
           ),
-        ),
-
-        body: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
-        child: ListView(
-          children: [
-            Column(
-              children: [
-                Card(
-                  color: CharityConnectTheme.cardColor,
-                  clipBehavior: Clip.antiAlias,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(25.0),
-                  ),
-                  elevation: 10,
-                  child: Container(
-                    height: 300,
-                    width: double.infinity,
-                    decoration: BoxDecoration(
-                      image: DecorationImage(
-                        image: NetworkImage(widget.photor),
-                        fit: BoxFit.cover,
-                      ),
-                    ),
-                  ),
-                ),
-                SizedBox(height: 20),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12.0),
-                  child: Text(widget.linfo, style: mytextnormal),
-                ),
-                SizedBox(height: 20),
-
-              ]
-            )
-          ],
-        ),
-      )
+        ],
+      ),
     );
   }
 }

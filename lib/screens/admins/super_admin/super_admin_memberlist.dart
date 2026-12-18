@@ -1,6 +1,7 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:rmhconnect/theme.dart';
+import 'package:rmhconnect/widgets/app_cards.dart';
+import 'package:rmhconnect/services/session.dart';
 
 class SuperAdminMemberlist extends StatelessWidget {
   final String uid;
@@ -10,7 +11,7 @@ class SuperAdminMemberlist extends StatelessWidget {
   const SuperAdminMemberlist({super.key, required this.uid, required this.name, required this.role, required this.pfp});
 
   Future<void> demoteUserByUid(String uid) async {
-    final userDocRef = FirebaseFirestore.instance.collection('users').doc(uid);
+    final userDocRef = Session.db.collection('users').doc(uid);
 
     try {
       final docSnapshot = await userDocRef.get();
@@ -65,12 +66,7 @@ class SuperAdminMemberlist extends StatelessWidget {
           padding: const EdgeInsets.all(16.0),
           child: Row(
               children: [
-                CircleAvatar(
-                  radius: 30,
-                  // backgroundImage: NetworkImage(pfp),
-                  backgroundImage: AssetImage(pfp),
-                  backgroundColor: Colors.white,
-                ),
+                const PersonAvatar(radius: 30),
                 SizedBox(width: 15),
                 Column(
                     children: [

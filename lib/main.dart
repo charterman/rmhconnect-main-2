@@ -16,6 +16,7 @@ import 'package:rmhconnect/screens/residents/profile_page.dart';
 import 'package:rmhconnect/signup_screen.dart';
 import 'package:rmhconnect/welcome.dart';
 import 'firebase_options.dart';
+import 'package:rmhconnect/services/account_manager.dart';
 import 'package:rmhconnect/screens/admins/adminbranches.dart';
 import 'package:rmhconnect/screens/admins/admin_members.dart';
 import 'package:rmhconnect/theme.dart';
@@ -26,6 +27,8 @@ Future<void> main() async{
     name: 'RMHConnect',
     options: DefaultFirebaseOptions.currentPlatform,
   );
+  // Start every saved profile's Firebase connection and pick the last used.
+  await AccountManager.restore();
   runApp(const MyApp());
 }
 
@@ -36,6 +39,7 @@ class MyApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Flutter Demo',
+      navigatorKey: appNavigatorKey,
       theme: CharityConnectTheme.themeData,
 
       initialRoute: '/',

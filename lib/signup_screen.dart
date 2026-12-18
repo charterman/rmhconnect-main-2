@@ -1,8 +1,10 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'constants.dart';
+import 'package:rmhconnect/services/account_manager.dart';
+import 'package:rmhconnect/services/user_id_service.dart';
 import 'package:dropdown_search/dropdown_search.dart';
+import 'package:rmhconnect/services/session.dart';
 
 class SignupPage extends StatefulWidget {
   const SignupPage({super.key});
@@ -35,7 +37,7 @@ class _SignupPageState extends State<SignupPage> {
 
   Future<void> loadOrgNames() async {
     final snapshot =
-    await FirebaseFirestore.instance.collection('organizations').get();
+    await Session.signInDb.collection('organizations').get();
     final names = snapshot.docs
         .map((doc) => doc.data()['name'] as String?)
         .whereType<String>()
@@ -173,17 +175,18 @@ class _SignupPageState extends State<SignupPage> {
                             error = '';
                           });
                           try{
-                            final credential = await FirebaseAuth.instance.createUserWithEmailAndPassword(
+                            final credential = await Session.signInAuth.createUserWithEmailAndPassword(
                               email: email,
                               password: password,
                             );
-                            final roleDoc = await FirebaseFirestore.instance
+                            final roleDoc = await Session.signInDb
                               .collection('admins')
                               .where('email', isEqualTo: email)
                               .limit(1)
                               .get();
                             role = (roleDoc.docs.isNotEmpty) ? 'admin': 'user';
-                            await FirebaseFirestore.instance
+                            final userId = await UserIdService.generateUnique(db: Session.signInDb);
+                            await Session.signInDb
                               .collection('users')
                               .doc(credential.user!.uid)
                               .set({
@@ -191,13 +194,16 @@ class _SignupPageState extends State<SignupPage> {
                                 'role': { },
                                 'location': valueOrg,
                                 'name': name,
+                                UserIdService.field: userId,
+                                'createdAt': FieldValue.serverTimestamp(),
                               });
-                            if (role == 'admin') {
-                              Navigator.pushReplacementNamed(context, '/admin_navigation');
-                            }
-                            else {
-                              Navigator.pushReplacementNamed(context, '/navigation_screen');
-                            }
+                            // Make this the profile in use and add it to the profile list.
+                            await AccountManager.finishSignIn(name: name);
+                            if (!context.mounted) return;
+                            Navigator.of(context).pushNamedAndRemoveUntil(
+                              role == 'admin' ? '/admin_navigation' : '/navigation_screen',
+                              (_) => false,
+                            );
                           }
                           catch(e) {
                             setState(() { error = e.toString(); });

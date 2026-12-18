@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:rmhconnect/constants.dart';
 import 'package:flutter/material.dart';
 import 'package:rmhconnect/theme.dart';
+import 'package:rmhconnect/services/session.dart';
 
 class SuperAdminBranches extends StatefulWidget {
   const SuperAdminBranches({super.key});
@@ -16,7 +17,7 @@ class _SuperAdminBranchesState extends State<SuperAdminBranches> {
 
   Future<void> addOrganizationBranch(String name, String location) async {
     try {
-      await FirebaseFirestore.instance.collection('organizations').add({
+      await Session.db.collection('organizations').add({
         'name': name,
         'location': location,
       });
@@ -28,7 +29,7 @@ class _SuperAdminBranchesState extends State<SuperAdminBranches> {
   }
 
   Future<void> deleteBranchByName(String name) async {
-    final collection = FirebaseFirestore.instance.collection('organizations');
+    final collection = Session.db.collection('organizations');
 
     try {
       final querySnapshot = await collection.where('name', isEqualTo: name).get();
@@ -143,7 +144,7 @@ class _SuperAdminBranchesState extends State<SuperAdminBranches> {
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 18.0),
               child: StreamBuilder<QuerySnapshot>(
-                stream: FirebaseFirestore.instance.collection('organizations').snapshots(),
+                stream: Session.db.collection('organizations').snapshots(),
                 builder: (context, snapshot) {
                   if (snapshot.connectionState == ConnectionState.waiting) {
                     return const Center(child: CircularProgressIndicator());
