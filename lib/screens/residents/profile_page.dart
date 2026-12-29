@@ -12,11 +12,10 @@ import 'package:rmhconnect/theme.dart';
 import 'package:rmhconnect/services/user_id_service.dart';
 import 'package:rmhconnect/screens/residents/tutorial_page.dart';
 import 'package:rmhconnect/widgets/app_cards.dart';
+import 'package:rmhconnect/widgets/my_organizations.dart';
 import 'package:rmhconnect/widgets/account_settings_sheet.dart';
 
-import 'discovery.dart';
 import 'package:rmhconnect/services/session.dart';
-import 'package:rmhconnect/services/org_directory.dart';
 
 class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
@@ -39,7 +38,6 @@ class _ProfilePageState extends State<ProfilePage> {
   List<String> orgNames = [];
   bool isLoading = true;
   bool showPastEvents = false;
-  List<Map<String, dynamic>> joinedOrganizations = [];
   List<Map<String, dynamic>> upcomingActivities = [];
   File? _imageFile;
   String? profileImageUrl;
@@ -49,28 +47,6 @@ class _ProfilePageState extends State<ProfilePage> {
     super.initState();
     user = Session.auth.currentUser;
     init();
-    //look thru user profile, get field, fills joinedOrgs
-    fillJoinedOrgs();
-
-
-
-  }
-
-  Future<void> fillJoinedOrgs() async{
-    final user = Session.auth.currentUser;
-
-    final joinedOrgs = await Session.db // Fetch
-        .collection('users')
-        .doc(user?.uid)
-        .get();
-
-    final tempJoinedOrgs = joinedOrgs.data()?['orgs'] ?? []; // ??[] makes empty list
-
-    for (final name in List<String>.from(tempJoinedOrgs)) {
-      final branch = await OrgDirectory.byName(name);
-      if (branch == null || !mounted) continue;
-      setState(() => joinedOrganizations.add(branch.data));
-    }
   }
 
   Future<void> init() async{
@@ -344,18 +320,7 @@ class _ProfilePageState extends State<ProfilePage> {
                           child: TabBarView(
                             children: [
                               // Organizations Tab
-                              joinedOrganizations.isEmpty
-                                  ? const EmptyState(icon: Icons.groups_outlined, message: 'No organizations joined yet.')
-                                  : ListView.builder(
-                                itemCount: joinedOrganizations.length,
-                                itemBuilder: (context, index) {
-                                  final org = joinedOrganizations[index];
-                                  final discoveryName = org['name'];
-                                  final discoveryPhoto = org['url'];
-                                  final discoveryInfo = org['info'];
-                                  return Discovery(name: discoveryName, photo: discoveryPhoto, info: discoveryInfo);
-                                },
-                              ),
+                              const MyOrganizations(),
                               // Upcoming Activities Tab
                               Column(
                                 children: [

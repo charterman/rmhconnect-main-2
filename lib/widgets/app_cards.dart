@@ -79,7 +79,9 @@ class CardBadge extends StatelessWidget {
   }
 }
 
-Widget _cardImageHeader({String? imageUrl, IconData fallbackIcon = Icons.groups}) {
+/// A card's banner photo, or a coloured placeholder if there's none.
+Widget cardImageHeader(
+    {String? imageUrl, IconData fallbackIcon = Icons.groups}) {
   if (imageUrl != null && imageUrl.isNotEmpty) {
     return Image.network(
       imageUrl,
@@ -165,7 +167,7 @@ class EventCard extends StatelessWidget {
         children: [
           Stack(
             children: [
-              _cardImageHeader(imageUrl: imageUrl, fallbackIcon: Icons.event),
+              cardImageHeader(imageUrl: imageUrl, fallbackIcon: Icons.event),
               Positioned(
                 top: 12,
                 left: 12,
@@ -234,6 +236,7 @@ class OrgCard extends StatelessWidget {
   final String? description;
   final VoidCallback? onTap;
   final String actionLabel;
+  final String badge;
 
   const OrgCard({
     super.key,
@@ -242,6 +245,7 @@ class OrgCard extends StatelessWidget {
     this.description,
     this.onTap,
     this.actionLabel = 'View organization',
+    this.badge = 'Organization',
   });
 
   @override
@@ -253,12 +257,12 @@ class OrgCard extends StatelessWidget {
         children: [
           Stack(
             children: [
-              _cardImageHeader(imageUrl: photoUrl, fallbackIcon: Icons.groups),
+              cardImageHeader(imageUrl: photoUrl, fallbackIcon: Icons.groups),
               Positioned(
                 top: 12,
                 left: 12,
                 child: CardBadge(
-                  label: 'Organization',
+                  label: badge,
                   color: CharityConnectTheme.primaryColor,
                   icon: Icons.groups,
                 ),
