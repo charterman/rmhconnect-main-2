@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:intl/intl.dart';
 import 'package:rmhconnect/services/user_id_service.dart';
 import 'package:rmhconnect/services/session.dart';
+import 'package:rmhconnect/services/org_directory.dart';
 
 /// Event types. Individual shifts count each volunteer as one spot; group
 /// events (e.g. Meals from the Heart) count each group as one spot.
@@ -102,14 +103,8 @@ class VolunteerService {
 
   static String requestId(String eventId, String uid) => '${eventId}_$uid';
 
-  static Future<String?> orgIdForName(String orgName) async {
-    final q = await _db
-        .collection('organizations')
-        .where('name', isEqualTo: orgName)
-        .limit(1)
-        .get();
-    return q.docs.isEmpty ? null : q.docs.first.id;
-  }
+  static Future<String?> orgIdForName(String orgName) =>
+      OrgDirectory.idForName(orgName);
 
   static Future<String> _currentAdminName() async {
     final uid = Session.auth.currentUser?.uid;
@@ -176,6 +171,11 @@ class VolunteerService {
       'name': data['name'] ?? '',
       'email': user.email ?? data['email'] ?? '',
       'pfp': data['profileImageUrl'] ?? 'null',
+      // Signed up through an organization the charity shared this event with.
+      if ((eventData['viaOrgId'] ?? '').toString().isNotEmpty) ...{
+        'viaOrgId': eventData['viaOrgId'],
+        'viaOrgName': eventData['viaOrgName'] ?? '',
+      },
       if (type == EventType.group) 'groupName': groupName ?? '',
       if (type == EventType.group) 'groupSize': groupSize ?? 1,
       'status': RequestStatus.pending,

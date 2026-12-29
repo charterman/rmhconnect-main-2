@@ -2,9 +2,78 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:rmhconnect/constants.dart';
+import 'package:rmhconnect/screens/messages/chat_thread_page.dart';
+import 'package:rmhconnect/services/chat_service.dart';
 import 'package:rmhconnect/services/session.dart';
 import 'package:rmhconnect/theme.dart';
 import 'package:rmhconnect/widgets/volunteer_widgets.dart';
+
+Future<bool> _ask(BuildContext context, String title, String body, String action) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: Text(body),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+                backgroundColor: CharityConnectTheme.errorColor),
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(action),
+          ),
+        ],
+      ),
+    ) ==
+    true;
+
+/// Asks, then blocks someone. True if they were blocked.
+Future<bool> confirmAndBlock(
+    BuildContext context, String uid, String name) async {
+  final who = name.isEmpty ? 'this person' : name;
+  if (!await _ask(
+      context,
+      'Block $who?',
+      'They can\'t message you, and your chat with them is hidden. In groups you won\'t see what they write. They aren\'t told. You can unblock them from Messages.',
+      'Block')) {
+    return false;
+  }
+  var ok = true;
+  try {
+    await ChatService.block(uid, name);
+  } catch (_) {
+    ok = false;
+  }
+  if (context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(ok ? 'Blocked $who' : 'Couldn\'t block $who. Try again.')));
+  }
+  return ok;
+}
+
+/// Asks, then deletes a conversation for the signed-in user only.
+Future<bool> confirmAndDeleteChat(
+    BuildContext context, String chatId, String title) async {
+  if (!await _ask(
+      context,
+      'Delete this conversation?',
+      'It\'s deleted for you only; others in "$title" keep it. If someone writes again, it comes back without the old messages.',
+      'Delete')) {
+    return false;
+  }
+  try {
+    await ChatService.deleteForMe(chatId);
+    return true;
+  } catch (_) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Couldn\'t delete the conversation. Try again.')));
+    }
+    return false;
+  }
+}
 
 /// Details of a chat: the group's name and members (or, for a direct
 /// message, the other person). If the signed-in user has only been invited,
@@ -112,14 +181,25 @@ class ChatInfoPage extends StatelessWidget {
                       : '$title wants to message you.',
                   textAlign: TextAlign.center,
                 ),
+                if ((data['inviteMessage'] ?? '').toString().isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text('"${data['inviteMessage']}"',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                            fontSize: 16, fontStyle: FontStyle.italic)),
+                  ),
                 const SizedBox(height: 8),
                 Row(
                   children: [
                     Expanded(
                       child: OutlinedButton.icon(
                         onPressed: () async {
-                          await chatRef.update({'statuses.$myUid': 'declined'});
-                          if (context.mounted) Navigator.pop(context);
+                          final ok = await _try(
+                              context,
+                              () => ChatService.respond(chatId, accept: false),
+                              'Couldn\'t decline the invite.');
+                          if (ok && context.mounted) Navigator.pop(context);
                         },
                         icon: const Icon(Icons.close),
                         label: const Text('Decline'),
@@ -128,8 +208,21 @@ class ChatInfoPage extends StatelessWidget {
                     const SizedBox(width: 12),
                     Expanded(
                       child: ElevatedButton.icon(
-                        onPressed: () =>
-                            chatRef.update({'statuses.$myUid': 'accepted'}),
+                        // Accepting opens the chat.
+                        onPressed: () async {
+                          final ok = await _try(
+                              context,
+                              () => ChatService.respond(chatId, accept: true),
+                              'Couldn\'t accept the invite.');
+                          if (!ok || !context.mounted) return;
+                          Navigator.pushReplacement(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) =>
+                                  ChatThreadPage(chatId: chatId, title: title),
+                            ),
+                          );
+                        },
                         icon: const Icon(Icons.check),
                         label: const Text('Accept'),
                       ),
@@ -144,20 +237,53 @@ class ChatInfoPage extends StatelessWidget {
               const SizedBox(height: 8),
               Card(
                 margin: EdgeInsets.zero,
-                child: Column(
-                  children: people
-                      .map((uid) => _MemberTile(
-                            uid: uid,
-                            fallbackName: (names[uid] ?? '').toString(),
-                            isMe: uid == myUid,
-                            isCreator: isGroup && uid == createdBy,
-                            invited: statuses[uid] == 'pending',
-                          ))
-                      .toList(),
+                child: StreamBuilder<Map<String, String>>(
+                  stream: ChatService.watchBlocked(),
+                  builder: (context, blockedSnap) {
+                    final blocked = blockedSnap.data ?? const {};
+                    return Column(
+                      children: people.map((uid) {
+                        final name = (names[uid] ?? '').toString();
+                        final isBlocked = blocked.containsKey(uid);
+                        return _MemberTile(
+                          key: ValueKey(uid),
+                          uid: uid,
+                          fallbackName: name,
+                          isMe: uid == myUid,
+                          isCreator: isGroup && uid == createdBy,
+                          invited: statuses[uid] == 'pending',
+                          blocked: isBlocked,
+                          onToggleBlock: () => isBlocked
+                              ? _try(context, () => ChatService.unblock(uid),
+                                  'Couldn\'t unblock them.')
+                              : confirmAndBlock(context, uid, name),
+                          // Only the person who made a group can remove others.
+                          onRemove: isGroup && createdBy == myUid && uid != myUid
+                              ? () => _removeMember(context, uid, name)
+                              : null,
+                        );
+                      }).toList(),
+                    );
+                  },
                 ),
               ),
-              if (isGroup && myStatus == 'accepted') ...[
+              if (myStatus == 'accepted') ...[
                 const SizedBox(height: 28),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(48)),
+                  onPressed: () async {
+                    if (await confirmAndDeleteChat(context, chatId, title) &&
+                        context.mounted) {
+                      _backToMessages(context);
+                    }
+                  },
+                  icon: const Icon(Icons.delete_sweep_outlined),
+                  label: const Text('Delete conversation for me'),
+                ),
+              ],
+              if (isGroup && myStatus == 'accepted') ...[
+                const SizedBox(height: 12),
                 if (createdBy == myUid)
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
@@ -167,7 +293,7 @@ class ChatInfoPage extends StatelessWidget {
                     ),
                     onPressed: () => _deleteGroup(context, chatRef, title),
                     icon: const Icon(Icons.delete_outline),
-                    label: const Text('Delete group chat'),
+                    label: const Text('Delete group for everyone'),
                   )
                 else
                   OutlinedButton.icon(
@@ -195,26 +321,39 @@ class ChatInfoPage extends StatelessWidget {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
 
   Future<bool> _confirm(BuildContext context,
-      {required String title, required String body, required String action}) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(title),
-        content: Text(body),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-                backgroundColor: CharityConnectTheme.errorColor),
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(action),
-          ),
-        ],
-      ),
+          {required String title,
+          required String body,
+          required String action}) =>
+      _ask(context, title, body, action);
+
+  /// Runs [action]; shows [failed] and returns false if it doesn't work.
+  Future<bool> _try(BuildContext context, Future<void> Function() action,
+      String failed) async {
+    try {
+      await action();
+      return true;
+    } catch (_) {
+      if (context.mounted) _snack(context, failed);
+      return false;
+    }
+  }
+
+  /// Creator only: takes someone out of the group.
+  Future<void> _removeMember(
+      BuildContext context, String uid, String name) async {
+    final who = name.isEmpty ? 'this person' : name;
+    final ok = await _confirm(
+      context,
+      title: 'Remove $who?',
+      body: 'They won\'t be able to see or write in this group anymore.',
+      action: 'Remove',
     );
-    return ok == true;
+    if (!ok || !context.mounted) return;
+    if (await _try(context, () => ChatService.removeFromGroup(chatId, uid),
+            'Couldn\'t remove $who.') &&
+        context.mounted) {
+      _snack(context, 'Removed $who');
+    }
   }
 
   /// Creator only: deletes every message, then the chat, for everyone.
@@ -279,7 +418,16 @@ class _MemberTile extends StatelessWidget {
   final bool isMe;
   final bool isCreator;
   final bool invited;
+  final bool blocked;
+  final VoidCallback onToggleBlock;
+
+  /// Removes them from the group; null when the user may not.
+  final VoidCallback? onRemove;
   const _MemberTile({
+    super.key,
+    required this.blocked,
+    required this.onToggleBlock,
+    this.onRemove,
     required this.uid,
     required this.fallbackName,
     required this.isMe,
@@ -302,19 +450,40 @@ class _MemberTile extends StatelessWidget {
           if (isMe) 'You',
           if (isCreator) 'Creator',
           if (invited) 'Invited',
+          if (blocked) 'Blocked',
         ];
         return ListTile(
           leading: VolunteerAvatar(url: user?['profileImageUrl'] as String?),
           title: Text(name.isNotEmpty ? name : (email.isNotEmpty ? email : 'Unknown')),
           subtitle: email.isNotEmpty && name.isNotEmpty ? Text(email) : null,
-          trailing: tags.isEmpty
-              ? null
-              : Text(tags.join(' · '),
-                  style: TextStyle(
-                      fontSize: 12,
-                      color: invited
-                          ? CharityConnectTheme.warningColor
-                          : CharityConnectTheme.secondaryTextColor)),
+          contentPadding: const EdgeInsets.only(left: 16, right: 4),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (tags.isNotEmpty)
+                Text(tags.join(' · '),
+                    style: TextStyle(
+                        fontSize: 12,
+                        color: invited
+                            ? CharityConnectTheme.warningColor
+                            : CharityConnectTheme.secondaryTextColor)),
+              if (isMe)
+                const SizedBox(width: 12)
+              else
+                PopupMenuButton<VoidCallback>(
+                  tooltip: 'Options',
+                  onSelected: (action) => action(),
+                  itemBuilder: (_) => [
+                    if (onRemove != null)
+                      PopupMenuItem(
+                          value: onRemove, child: const Text('Remove from group')),
+                    PopupMenuItem(
+                        value: onToggleBlock,
+                        child: Text(blocked ? 'Unblock' : 'Block')),
+                  ],
+                ),
+            ],
+          ),
         );
       },
     );

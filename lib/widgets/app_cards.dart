@@ -317,13 +317,38 @@ class OrgCard extends StatelessWidget {
   }
 }
 
-/// An announcement card: small icon avatar + org name + description + when.
+/// An announcement card: icon + branch name + text + when, with optional
+/// pin labels, a "New" marker, a "Seen by" line and a pin button or menu.
 class AnnouncementCard extends StatelessWidget {
   final String description;
   final String? orgName;
   final String postedBy;
   final DateTime? timestamp;
   final VoidCallback? onDelete;
+
+  /// Pinned by an admin for everyone in the branch ("Pinned by Sam").
+  final bool pinnedForEveryone;
+  final String? pinnedByName;
+
+  /// Pinned by the signed-in user for themselves.
+  final bool pinnedByMe;
+
+  /// Shows a "New" marker (the user hadn't seen it before this visit).
+  final bool isNew;
+  final bool edited;
+
+  /// Personal pin button (volunteers). Hidden when null.
+  final VoidCallback? onTogglePin;
+
+  /// e.g. "Seen by 4 of 12 members" (admins); tappable with [onSeenByTap].
+  final String? seenBy;
+  final VoidCallback? onSeenByTap;
+
+  /// Extra control at the top right, e.g. an admin's ⋮ menu.
+  final Widget? menu;
+
+  /// Tapping the card (e.g. to dismiss its "New" marker).
+  final VoidCallback? onTap;
 
   const AnnouncementCard({
     super.key,
@@ -332,12 +357,38 @@ class AnnouncementCard extends StatelessWidget {
     this.postedBy = 'Unknown',
     this.timestamp,
     this.onDelete,
+    this.pinnedForEveryone = false,
+    this.pinnedByName,
+    this.pinnedByMe = false,
+    this.isNew = false,
+    this.edited = false,
+    this.onTogglePin,
+    this.seenBy,
+    this.onSeenByTap,
+    this.menu,
+    this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
+    const small = TextStyle(fontSize: 11.5, color: CharityConnectTheme.secondaryTextColor);
+    final pinLabels = [
+      if (pinnedForEveryone)
+        (pinnedByName != null && pinnedByName!.isNotEmpty)
+            ? 'Pinned by $pinnedByName'
+            : 'Pinned for everyone',
+      if (pinnedByMe) 'Pinned by you',
+    ];
+    final pinned = pinnedForEveryone || pinnedByMe;
+
     return _CardShell(
-      child: Padding(
+      onTap: onTap,
+      child: Container(
+        decoration: pinned
+            ? const BoxDecoration(
+                border: Border(left: BorderSide(color: CharityConnectTheme.accentColor, width: 4)),
+              )
+            : null,
         padding: const EdgeInsets.all(16),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -349,21 +400,63 @@ class AnnouncementCard extends StatelessWidget {
                 color: CharityConnectTheme.accentColor.withOpacity(0.12),
                 borderRadius: BorderRadius.circular(12),
               ),
-              child: const Icon(Icons.campaign, color: CharityConnectTheme.accentColor, size: 22),
+              child: Icon(pinned ? Icons.push_pin : Icons.campaign,
+                  color: CharityConnectTheme.accentColor, size: 22),
             ),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (orgName != null && orgName!.isNotEmpty)
-                    Text(
-                      orgName!,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: CharityConnectTheme.primaryColor,
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          orgName ?? '',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: CharityConnectTheme.primaryColor,
+                          ),
+                        ),
                       ),
+                      if (isNew)
+                        Container(
+                          margin: const EdgeInsets.only(left: 6),
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: CharityConnectTheme.primaryColor,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Text('New',
+                              style: TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.w700)),
+                        ),
+                      if (onTogglePin != null)
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(minWidth: 32, minHeight: 28),
+                          tooltip: pinnedByMe ? 'Unpin for me' : 'Pin for me',
+                          onPressed: onTogglePin,
+                          icon: Icon(pinnedByMe ? Icons.push_pin : Icons.push_pin_outlined,
+                              size: 19,
+                              color: pinnedByMe
+                                  ? CharityConnectTheme.accentColor
+                                  : CharityConnectTheme.secondaryTextColor),
+                        ),
+                      if (menu != null) menu!,
+                    ],
+                  ),
+                  if (pinLabels.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(pinLabels.join(' · '),
+                          style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: CharityConnectTheme.accentColor)),
                     ),
                   const SizedBox(height: 4),
                   Text(
@@ -378,10 +471,11 @@ class AnnouncementCard extends StatelessWidget {
                           [
                             if (timestamp != null) DateFormat.yMMMd().add_jm().format(timestamp!),
                             'by $postedBy',
+                            if (edited) 'edited',
                           ].join(' · '),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 11.5, color: CharityConnectTheme.secondaryTextColor),
+                          style: small,
                         ),
                       ),
                       if (onDelete != null)
@@ -391,6 +485,30 @@ class AnnouncementCard extends StatelessWidget {
                         ),
                     ],
                   ),
+                  if (seenBy != null)
+                    InkWell(
+                      onTap: onSeenByTap,
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.visibility_outlined, size: 15, color: CharityConnectTheme.secondaryTextColor),
+                            const SizedBox(width: 4),
+                            Text(seenBy!,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: onSeenByTap != null
+                                      ? CharityConnectTheme.primaryColor
+                                      : CharityConnectTheme.secondaryTextColor,
+                                  fontWeight: FontWeight.w600,
+                                )),
+                            if (onSeenByTap != null)
+                              const Icon(Icons.chevron_right, size: 16, color: CharityConnectTheme.primaryColor),
+                          ],
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),

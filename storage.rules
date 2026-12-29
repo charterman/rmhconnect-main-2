@@ -1,0 +1,26 @@
+rules_version = '2';
+
+// Charity Connect file storage.
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isImage() {
+      return request.resource.contentType.matches('image/.*')
+          && request.resource.size < 10 * 1024 * 1024;
+    }
+
+    // Profile pictures: anyone signed in can see them; only you can change yours.
+    match /profile_images/{userId}/{file} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null && request.auth.uid == userId && isImage();
+    }
+
+    // Photos taken when applying to a charity or organization. Only you can
+    // upload or read them directly; staff and leaders see them through the
+    // link saved on your application.
+    match /verification/{userId}/{file} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow create, update: if request.auth != null && request.auth.uid == userId && isImage();
+      allow delete: if request.auth != null && request.auth.uid == userId;
+    }
+  }
+}

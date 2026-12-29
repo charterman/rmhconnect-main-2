@@ -1,0 +1,513 @@
+rules_version = '2';
+
+// Security rules for Charity Connect (RMHConnect).
+//
+// Roles live in users/{uid}.role: missing / {} / "user" = volunteer,
+// "admin" or {"<branch name>": "admin"} = branch admin,
+// "super_admin" (or a map value "super_admin") = super admin.
+// The app's screens hide admin tools from volunteers; these rules make sure
+// a volunteer can't reach them by talking to the database directly.
+//
+// Joining a charity needs an approved application (charityApplications):
+// volunteers can't add a charity to their own users/{uid}.orgs, only leave
+// one. Organizations (partnerOrgs) follow charities once approved
+// (partnerFollows); their leaders add members and pick what to share
+// (sharedWithOrgs on events and announcements).
+//
+// (A stricter version that also limits who can read events and
+// announcements is in firestore.strict.rules, not yet tested.)
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── Helpers ───────────────────────────────────────────────────────────
+    function signedIn() {
+      return request.auth != null;
+    }
+    function isMe(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+    function myRole() {
+      let path = /databases/$(database)/documents/users/$(request.auth.uid);
+      return signedIn() && exists(path) ? get(path).data.get('role', null) : null;
+    }
+    function hasSuper(r) {
+      return r == 'super_admin' || (r is map && r.values().hasAny(['super_admin']));
+    }
+    function hasAdmin(r) {
+      return r == 'admin' || hasSuper(r) || (r is map && r.values().hasAny(['admin']));
+    }
+    function isSuperAdmin() {
+      return hasSuper(myRole());
+    }
+    function isAdmin() {
+      return hasAdmin(myRole());
+    }
+    function changed() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    // NEW ─────────────────────────────────────────────────────────────────
+    function me() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    // Admin of the branch called [name], or a super admin.
+    function adminOf(name) {
+      let r = myRole();
+      return isSuperAdmin()
+          || (r is map && r.get(name, '') == 'admin')
+          || (r == 'admin' && me().get('location', '') == name);
+    }
+    // Requests, applications and photos are stored as <thing>_<uid>, so
+    // people can look for their own even before it exists.
+    function isMineById(docId) {
+      return signedIn() && docId.matches('.*_' + request.auth.uid);
+    }
+    function orgPath(orgId) {
+      return /databases/$(database)/documents/partnerOrgs/$(orgId);
+    }
+    function leaderOf(orgId) {
+      return signedIn() && orgId is string && orgId != ''
+          && exists(orgPath(orgId))
+          && get(orgPath(orgId)).data.get('leaders', []).hasAny([request.auth.uid]);
+    }
+    // Leader once this write is done (counts an organization being created
+    // in the same batch).
+    function leaderOfAfter(orgId) {
+      return signedIn() && orgId is string && orgId != ''
+          && existsAfter(orgPath(orgId))
+          && getAfter(orgPath(orgId)).data.get('leaders', []).hasAny([request.auth.uid]);
+    }
+    function followApproved(orgId, branchId) {
+      let p = /databases/$(database)/documents/partnerFollows/$(orgId + '_' + branchId);
+      return exists(p) && get(p).data.status == 'approved';
+    }
+    // The list [field] only gained or lost the single value [v].
+    function onlyAddsOrRemoves(field, v) {
+      let before = resource.data.get(field, []).toSet();
+      let after = request.resource.data.get(field, []).toSet();
+      return after.difference(before).hasOnly([v]) && before.difference(after).hasOnly([v]);
+    }
+    // The list [field] only got shorter.
+    function onlyRemoved(field) {
+      return resource.data.get(field, []).toSet().hasAll(request.resource.data.get(field, []));
+    }
+    // An organization's leader switching sharing of one event or
+    // announcement for their organization, which the branch approved.
+    function leaderSharing(branchId) {
+      let org = request.resource.data.get('sharedChangedBy', '');
+      return changed().hasOnly(['sharedWithOrgs', 'sharedChangedBy'])
+          && onlyAddsOrRemoves('sharedWithOrgs', org)
+          && leaderOf(org)
+          && followApproved(org, branchId);
+    }
+
+    // ── Users ─────────────────────────────────────────────────────────────
+    // Fields a volunteer may not set on their own profile.
+    function protectedUserFields() {
+      return ['role', 'badges', 'hoursVolunteered', 'shiftsCompleted',
+              'isDummy', 'createdBy',
+              'redFlag', 'redFlagReason', 'redFlaggedBy', 'redFlaggedByName',
+              'redFlaggedAt'];
+    }
+    function plainRole(r) {
+      return r == null || r == 'user' || r == {};
+    }
+
+    match /users/{uid} {
+      // Profiles (name, ID) are visible to signed-in users for messaging and
+      // member lists. Nothing admin-only is stored here: red flags are in
+      // adminFlags and notes in the adminNotes subcollection.
+      allow read: if signedIn();
+
+      // Sign-up: your own profile, as a plain volunteer with no charities or
+      // organizations yet (NEW). Admins: offline ("dummy") volunteer profiles.
+      allow create: if (isMe(uid)
+                          && plainRole(request.resource.data.get('role', null))
+                          && !request.resource.data.keys().hasAny(
+                               ['badges', 'hoursVolunteered', 'shiftsCompleted',
+                                'isDummy', 'redFlag', 'redFlagReason'])
+                          && !('redFlaggedBy' in request.resource.data)
+                          && request.resource.data.get('orgs', []).size() == 0
+                          && request.resource.data.get('partnerOrgs', []).size() == 0)
+                    || (isAdmin()
+                          && request.resource.data.get('isDummy', false) == true
+                          && plainRole(request.resource.data.get('role', null)));
+
+      // You may edit your own profile except roles, badges, hours and flags,
+      // and (NEW) you can leave charities and organizations but not add
+      // yourself to one. Admins may edit any profile, but only a super admin
+      // may hand out super admin. (NEW) An organization's leader may add or
+      // remove one person from their own organization.
+      allow update: if (isMe(uid)
+                          && !changed().hasAny(protectedUserFields())
+                          && (!changed().hasAny(['orgs']) || onlyRemoved('orgs'))
+                          && (!changed().hasAny(['partnerOrgs']) || onlyRemoved('partnerOrgs')))
+                    || (isAdmin()
+                          && (isSuperAdmin()
+                              || !changed().hasAny(['role'])
+                              || !hasSuper(request.resource.data.get('role', null))))
+                    || (signedIn()
+                          && changed().hasOnly(['partnerOrgs', 'partnerOrgsChangedBy'])
+                          && onlyAddsOrRemoves('partnerOrgs',
+                               request.resource.data.get('partnerOrgsChangedBy', ''))
+                          && leaderOfAfter(request.resource.data.get('partnerOrgsChangedBy', '')));
+
+      // Deleting your own account; super admins can remove anyone.
+      allow delete: if isMe(uid) || isSuperAdmin();
+
+      // Admin notes about a volunteer: admins only (not the volunteer).
+      match /adminNotes/{noteId} {
+        allow read, write: if isAdmin();
+      }
+
+      // People this user blocked. Only they can see the list.
+      match /blocked/{otherUid} {
+        allow read, write: if isMe(uid);
+      }
+
+      // An admin's own activity history.
+      match /history/{type} {
+        allow read: if isMe(uid) || isAdmin();
+        allow write: if isMe(uid);
+      }
+    }
+
+    // Red flags: admins only.
+    match /adminFlags/{uid} {
+      allow read, write: if isAdmin();
+    }
+
+    // Milestone alerts: admins only.
+    match /adminAlerts/{alertId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Badge names admins pick from.
+    match /badgeTypes/{id} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    // Emails pre-approved as admins (legacy).
+    match /admins/{id} {
+      allow read: if signedIn();
+      allow write: if isSuperAdmin();
+    }
+
+    // ── Branches, events, announcements ───────────────────────────────────
+    match /organizations/{orgId} {
+      // Branch names are shown on the sign-up screen before login.
+      allow read: if true;
+      allow create, update: if isAdmin();
+      allow delete: if isSuperAdmin();
+
+      match /activities/{eventId} {
+        allow read: if signedIn();
+        allow create, delete: if isAdmin();
+        // NEW: leaders may also switch sharing for their organization.
+        allow update: if isAdmin() || leaderSharing(orgId);
+
+        // Approved volunteers. Volunteers can only remove themselves
+        // (leaving an event); admins add, update (attendance) and remove.
+        match /participants/{uid} {
+          allow read: if signedIn();
+          allow create, update: if isAdmin();
+          allow delete: if isMe(uid) || isAdmin();
+        }
+      }
+
+      match /announcements/{announcementId} {
+        allow read: if signedIn();
+        allow create, delete: if isAdmin();
+        // NEW: leaders may switch sharing for their organization, and anyone
+        // signed in may mark an announcement as seen (add only themselves to
+        // readBy).
+        allow update: if isAdmin()
+                      || leaderSharing(orgId)
+                      || (signedIn()
+                          && changed().hasOnly(['readBy'])
+                          && onlyAddsOrRemoves('readBy', request.auth.uid));
+      }
+    }
+
+    // ── Event sign-up requests ────────────────────────────────────────────
+    match /eventRequests/{requestId} {
+      // Volunteers see only their own request; admins see all.
+      allow read: if isAdmin()
+                  || (signedIn() && (resource == null
+                                     || resource.data.uid == request.auth.uid));
+      // A volunteer may file their own request, but only as "pending":
+      // approving is for admins.
+      allow create: if signedIn()
+                    && request.resource.data.uid == request.auth.uid
+                    && request.resource.data.status == 'pending'
+                    && requestId.matches('.*_' + request.auth.uid);
+      allow update: if isAdmin()
+                    || (signedIn()
+                        && resource.data.uid == request.auth.uid
+                        && request.resource.data.uid == request.auth.uid
+                        && resource.data.status == 'pending'
+                        && request.resource.data.status == 'pending');
+      allow delete: if isAdmin()
+                    || (signedIn() && resource.data.uid == request.auth.uid);
+    }
+
+    // ── NEW: Applying to a charity ────────────────────────────────────────
+    match /charityApplications/{appId} {
+      // Your own application; admins review them.
+      allow read: if isMineById(appId) || isAdmin();
+      // Filed by you, always as pending (or filed again after a decision).
+      allow create: if signedIn()
+                    && request.resource.data.uid == request.auth.uid
+                    && appId == request.resource.data.branchId + '_' + request.auth.uid
+                    && request.resource.data.status == 'pending';
+      // That branch's admins approve or decline; you may re-file as pending.
+      allow update: if (signedIn() && adminOf(resource.data.get('branchName', '')))
+                    || (signedIn()
+                        && resource.data.uid == request.auth.uid
+                        && request.resource.data.uid == request.auth.uid
+                        && request.resource.data.status == 'pending');
+      allow delete: if (signedIn() && resource.data.uid == request.auth.uid)
+                    || (signedIn() && adminOf(resource.data.get('branchName', '')));
+    }
+
+    // ── NEW: Photos taken when applying ───────────────────────────────────
+    // Stored as <purpose>_<uid>. Only you write yours; you, admins, and the
+    // leaders of the organization it's for can see it.
+    match /verificationPhotos/{photoId} {
+      allow read: if isMineById(photoId)
+                  || isAdmin()
+                  || leaderOf(resource.data.get('orgId', ''));
+      allow create, update: if signedIn()
+                    && isMineById(photoId)
+                    && request.resource.data.uid == request.auth.uid
+                    && request.resource.data.image is bytes
+                    && request.resource.data.image.size() < 900 * 1024;
+      allow delete: if isMineById(photoId);
+    }
+
+    // ── NEW: Organizations ────────────────────────────────────────────────
+    match /partnerOrgs/{partnerOrgId} {
+      allow read: if signedIn();
+      // You become its first (and only) leader.
+      allow create: if signedIn()
+                    && request.resource.data.createdBy == request.auth.uid
+                    && request.resource.data.leaders == [request.auth.uid];
+      // Leaders edit it; it always keeps at least one leader.
+      allow update: if signedIn()
+                    && resource.data.get('leaders', []).hasAny([request.auth.uid])
+                    && request.resource.data.get('leaders', []).size() > 0;
+      allow delete: if (signedIn() && resource.data.get('leaders', []).hasAny([request.auth.uid]))
+                    || isSuperAdmin();
+    }
+
+    // Requests to join an organization, and memberships (<orgId>_<uid>).
+    // Readable by signed-in users like profiles are; photos are separate.
+    match /partnerOrgMembers/{memberId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+                    && request.resource.data.uid == request.auth.uid
+                    && memberId == request.resource.data.orgId + '_' + request.auth.uid
+                    && (
+                      // Asking to join.
+                      (request.resource.data.status == 'pending'
+                        && request.resource.data.role == 'member')
+                      // The creator, in the same write that creates it.
+                      || (request.resource.data.role == 'leader'
+                        && leaderOfAfter(request.resource.data.orgId))
+                    );
+      // Leaders approve, decline and change roles; you may ask again.
+      allow update: if leaderOf(resource.data.orgId)
+                    || (signedIn()
+                        && resource.data.uid == request.auth.uid
+                        && request.resource.data.uid == request.auth.uid
+                        && request.resource.data.status == 'pending'
+                        && request.resource.data.role == 'member');
+      allow delete: if isMineById(memberId) || leaderOf(resource.data.orgId);
+    }
+
+    // An organization asking to follow a charity (<orgId>_<branchId>).
+    match /partnerFollows/{followId} {
+      allow read: if signedIn();
+      // A leader asks, as pending.
+      allow create: if leaderOf(request.resource.data.orgId)
+                    && followId == request.resource.data.orgId + '_' + request.resource.data.branchId
+                    && request.resource.data.status == 'pending';
+      // That charity's admins approve or decline; leaders may ask again.
+      allow update: if (signedIn() && adminOf(resource.data.get('branchName', '')))
+                    || (leaderOf(resource.data.orgId)
+                        && request.resource.data.status == 'pending');
+      allow delete: if leaderOf(resource.data.orgId)
+                    || (signedIn() && adminOf(resource.data.get('branchName', '')));
+    }
+
+    // ── Messaging ─────────────────────────────────────────────────────────
+    function isChatMember(data) {
+      return signedIn() && request.auth.uid in data.participants;
+    }
+
+    // Who a volunteer may start a chat with: someone in one of their
+    // branches, or a branch admin who isn't a super admin. (The app is a
+    // little stricter: volunteers in a branch only see that branch's admins.)
+    function mayMessage(otherUid) {
+      let mine = me().get('orgs', []);
+      let other = get(/databases/$(database)/documents/users/$(otherUid)).data;
+      let r = other.get('role', null);
+      return other.get('orgs', []).hasAny(mine)
+          || (hasAdmin(r) && r is map && r.keys().hasAny(mine))
+          || (hasAdmin(r) && !hasSuper(r));
+    }
+    function okParticipant(i) {
+      let p = request.resource.data.participants;
+      return p.size() <= i || p[i] == request.auth.uid || mayMessage(p[i]);
+    }
+    // Everyone in a new chat (rules can't loop, so at most 9 people).
+    function okParticipants() {
+      return request.resource.data.participants.size() <= 9
+          && okParticipant(0) && okParticipant(1) && okParticipant(2)
+          && okParticipant(3) && okParticipant(4) && okParticipant(5)
+          && okParticipant(6) && okParticipant(7) && okParticipant(8);
+    }
+
+    // The other person in a direct chat.
+    function otherOf(c) {
+      return c.participants[0] == request.auth.uid ? c.participants[1] : c.participants[0];
+    }
+    function isDirect(c) {
+      return c.get('type', '') == 'direct';
+    }
+    // In a direct chat, the other person hasn't blocked you.
+    function notBlocked(c) {
+      return !isDirect(c)
+          || !exists(/databases/$(database)/documents/users/$(otherOf(c))/blocked/$(request.auth.uid));
+    }
+    // The text sent with an invite: more than 5 characters, under 50.
+    function validInvite(t) {
+      return t is string && t.trim().size() > 5 && t.trim().size() < 50;
+    }
+    // You're in the chat, and in a direct chat the other person accepted.
+    function mayPost(c) {
+      return isChatMember(c)
+          && c.get('statuses', {}).get(request.auth.uid, '') == 'accepted'
+          && (!isDirect(c) || c.statuses.get(otherOf(c), '') == 'accepted')
+          && notBlocked(c);
+    }
+    // A new chat: you're in it, everyone else is only invited.
+    function onlyInvites(c) {
+      return c.statuses.get(request.auth.uid, '') == 'accepted'
+          && c.statuses.keys().hasOnly(c.participants)
+          && c.statuses.values().removeAll(['pending']).size() == 1;
+    }
+    // People this change takes out of the chat.
+    function removedPeople() {
+      return resource.data.participants.toSet()
+                 .difference(request.resource.data.participants.toSet());
+    }
+    // You may leave a group; its creator may remove others. Nobody can be
+    // added, and direct chats always keep both people.
+    function okPeopleChange() {
+      return onlyRemoved('participants')
+          && (isDirect(resource.data)
+                ? removedPeople().size() == 0
+                : (resource.data.createdBy == request.auth.uid
+                   || removedPeople().hasOnly([request.auth.uid])));
+    }
+    // You answer for yourself only; removed people lose their status. In a
+    // direct chat you may invite someone who declined again.
+    function okStatusChange() {
+      let before = resource.data.get('statuses', {});
+      let after = request.resource.data.get('statuses', {});
+      let keys = after.diff(before).affectedKeys();
+      return keys.difference(removedPeople()).hasOnly([request.auth.uid])
+          || (isDirect(resource.data)
+              && before.get(otherOf(resource.data), '') == 'declined'
+              && after.get(otherOf(resource.data), '') == 'pending'
+              && validInvite(request.resource.data.get('inviteMessage', ''))
+              && notBlocked(resource.data));
+    }
+
+    match /chats/{chatId} {
+      // A missing chat reads as "not there" rather than an error.
+      allow read: if resource == null || isChatMember(resource.data);
+      allow create: if isChatMember(request.resource.data)
+                    && request.resource.data.createdBy == request.auth.uid
+                    && request.resource.data.type in ['direct', 'group']
+                    && (!isDirect(request.resource.data)
+                        || request.resource.data.participants.size() == 2)
+                    && validInvite(request.resource.data.get('inviteMessage', ''))
+                    && onlyInvites(request.resource.data)
+                    && notBlocked(request.resource.data)
+                    && (isAdmin() || okParticipants());
+      // Members update the chat: last message, answering, leaving.
+      allow update: if isChatMember(resource.data)
+                    && !changed().hasAny(['type', 'createdBy', 'createdAt'])
+                    && okPeopleChange()
+                    && okStatusChange();
+      // Only the person who made a chat may delete it.
+      allow delete: if signedIn() && resource.data.createdBy == request.auth.uid;
+
+      match /messages/{messageId} {
+        function chat() {
+          return get(/databases/$(database)/documents/chats/$(chatId)).data;
+        }
+        // The chat as it will be after this write (it may be new).
+        function chatAfter() {
+          return getAfter(/databases/$(database)/documents/chats/$(chatId)).data;
+        }
+        function isMine() {
+          return resource.data.senderId == request.auth.uid;
+        }
+        // The invite's own message, sent with the chat or sent again.
+        function okInvite() {
+          return messageId == 'invite'
+              && validInvite(request.resource.data.text)
+              && isChatMember(chatAfter())
+              && notBlocked(chatAfter());
+        }
+        // Your own reaction, and nobody else's.
+        function okReaction() {
+          let after = request.resource.data.get('reactions', {});
+          return changed().hasOnly(['reactions'])
+              && resource.data.get('deleted', false) != true
+              && after.diff(resource.data.get('reactions', {})).affectedKeys()
+                     .hasOnly([request.auth.uid])
+              && after.get(request.auth.uid, '') is string
+              && after.get(request.auth.uid, '').size() <= 16
+              && notBlocked(chat());
+        }
+        function okEdit() {
+          return isMine()
+              && changed().hasOnly(['text', 'editedAt'])
+              && resource.data.get('deleted', false) != true
+              && request.resource.data.text is string
+              && request.resource.data.text.size() > 0
+              && (messageId != 'invite' || validInvite(request.resource.data.text))
+              && notBlocked(chat());
+        }
+        function okDelete() {
+          return isMine()
+              && changed().hasOnly(['text', 'deleted', 'reactions', 'replyTo'])
+              && request.resource.data.deleted == true
+              && request.resource.data.text == '';
+        }
+
+        allow read: if isChatMember(chat());
+        allow create: if signedIn()
+                      && request.resource.data.senderId == request.auth.uid
+                      && request.resource.data.text is string
+                      && request.resource.data.text.size() > 0
+                      && !request.resource.data.keys().hasAny(['reactions', 'deleted', 'editedAt'])
+                      && (okInvite() || (messageId != 'invite' && mayPost(chat())));
+        allow update: if isChatMember(chat())
+                      && (okReaction() || okEdit() || okDelete()
+                          // Inviting someone who declined again.
+                          || (isMine()
+                              && request.resource.data.senderId == request.auth.uid
+                              && request.resource.data.keys().hasOnly(['senderId', 'text', 'sentAt'])
+                              && okInvite()));
+        // Used when a group is deleted for everyone by its creator.
+        allow delete: if signedIn() && chat().createdBy == request.auth.uid;
+      }
+    }
+  }
+}

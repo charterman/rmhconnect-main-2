@@ -6,6 +6,7 @@ import 'package:rmhconnect/widgets/app_cards.dart';
 import 'event_detail_page.dart';
 import 'package:rmhconnect/services/live_events.dart';
 import 'package:rmhconnect/services/session.dart';
+import 'package:rmhconnect/services/org_directory.dart';
 
 class OrgGetInfoPast extends StatefulWidget {
   const OrgGetInfoPast({super.key});
@@ -47,23 +48,18 @@ class _OrgGetInfoState extends State<OrgGetInfoPast> {
           return const Center(child: Text("No location set for user"));
         }
 
-        return StreamBuilder<QuerySnapshot>(
-          stream: Session.db
-              .collection('organizations')
-              .where('name', isEqualTo: location)
-              .snapshots(),
+        return StreamBuilder<Branch?>(
+          stream: OrgDirectory.watchByName(location),
           builder: (context, orgSnapshot) {
-            if (!orgSnapshot.hasData) {
+            if (orgSnapshot.connectionState == ConnectionState.waiting) {
               return const Center(child: CircularProgressIndicator());
             }
 
-            final organizations = orgSnapshot.data!.docs;
-            if (organizations.isEmpty) {
+            final orgDoc = orgSnapshot.data;
+            if (orgDoc == null) {
               return const Center(child: Text("No organization found for your location"));
             }
 
-            // Assuming only one org per name
-            final orgDoc = organizations.first;
 
             return StreamBuilder<List<Map<String, dynamic>>>(
               stream: _joinedEvents(orgDoc.id),

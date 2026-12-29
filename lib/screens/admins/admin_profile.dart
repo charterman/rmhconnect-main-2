@@ -12,6 +12,7 @@ import 'package:rmhconnect/services/user_id_service.dart';
 import 'package:rmhconnect/widgets/account_settings_sheet.dart';
 import 'package:rmhconnect/widgets/app_cards.dart';
 import 'package:rmhconnect/services/session.dart';
+import 'package:rmhconnect/services/roles.dart';
 
 // ─── Design constants ────────────────────────────────────────────────────────
 const Color kHeaderBlue = Color(0xFF0B3BA3);
@@ -119,7 +120,7 @@ class _AdminProfileState extends State<AdminProfile> {
 
       try {
         name     = userDoc['name']     ?? '';
-        role     = resolveRole(userDoc['role']);
+        role     = resolveRole(userDoc['role']); // refined below
         email    = userDoc['email']    ?? '';
         location = userDoc['location'] ?? '';
         _loadHistory(currentUser.uid);
@@ -128,6 +129,12 @@ class _AdminProfileState extends State<AdminProfile> {
       }
       informationLoaded = true;
     });
+
+    // Drop admin roles for branches that no longer exist, so the badge
+    // doesn't say "Admin" for someone who admins nothing.
+    final liveRole = await Roles.withoutDeletedBranches(userDoc.data());
+    if (!mounted) return;
+    setState(() => role = resolveRole(liveRole));
     _loadManagedBranches();
     _loadUserId(currentUser.uid);
   }

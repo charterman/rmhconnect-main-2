@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import 'package:rmhconnect/constants.dart';
 import 'package:rmhconnect/theme.dart';
 import 'package:rmhconnect/services/session.dart';
+import 'package:rmhconnect/services/org_directory.dart';
 
 enum SampleItem { itemOne, itemTwo, itemThree }
 
@@ -53,17 +54,10 @@ class _EventsState extends State<Events> {
 
   Future<void> _createEvents(String orgName, String title, String description, DateTime date, TimeOfDay time) async {
     try {
-      final orgQuery = await Session.db
-          .collection('organizations')
-          .where('name', isEqualTo: orgName)
-          .limit(1)
-          .get();
-
-      if (orgQuery.docs.isEmpty) {
+      final orgDocId = await OrgDirectory.idForName(orgName);
+      if (orgDocId == null) {
         throw Exception("Organization '$orgName' not found.");
       }
-
-      final orgDocId = orgQuery.docs.first.id;
 
       final combinedDateTime = DateTime(
         date.year,
@@ -112,18 +106,11 @@ class _EventsState extends State<Events> {
 
   Future<void> deleteEventByUid(String orgName, String uid) async {
     try {
-      final orgQuery = await Session.db
-          .collection('organizations')
-          .where('name', isEqualTo: orgName)
-          .limit(1)
-          .get();
-
-      if (orgQuery.docs.isEmpty) {
+      final orgId = await OrgDirectory.idForName(orgName);
+      if (orgId == null) {
         print("No organization found with name: $orgName");
         return;
       }
-
-      final orgId = orgQuery.docs.first.id;
 
       final eventRef = Session.db
           .collection('organizations')

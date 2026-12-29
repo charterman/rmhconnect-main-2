@@ -1,17 +1,31 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:rmhconnect/widgets/app_cards.dart';
+import 'package:rmhconnect/widgets/invite_dialog.dart';
 import 'package:rmhconnect/constants.dart';
 import 'package:rmhconnect/screens/messages/chat_thread_page.dart';
+import 'package:rmhconnect/services/chat_service.dart';
+import 'package:rmhconnect/services/messaging_access.dart';
+import 'package:rmhconnect/services/org_directory.dart';
 import 'package:rmhconnect/services/session.dart';
+import 'package:rmhconnect/theme.dart';
 
 class _AppUser {
   final String uid;
   final String name;
   final String email;
-  const _AppUser({required this.uid, required this.name, required this.email});
+
+  /// Charities this person is an admin of.
+  final List<String> adminOf;
+  const _AppUser({
+    required this.uid,
+    required this.name,
+    required this.email,
+    this.adminOf = const [],
+  });
 }
 
+/// Start a chat. The list only has people the signed-in user may send a
+/// message request to (see [MessagingAccess]).
 class NewMessagePage extends StatefulWidget {
   const NewMessagePage({super.key});
 
@@ -25,6 +39,13 @@ class _NewMessagePageState extends State<NewMessagePage> {
 
   bool _loading = true;
   bool _creating = false;
+  String? _loadError;
+
+  /// The user can message anyone (admins); otherwise the list is limited.
+  bool _unrestricted = false;
+
+  /// The user is in no branch, so they can only message branch admins.
+  bool _branchless = false;
   List<_AppUser> _allUsers = [];
   List<_AppUser> _filtered = [];
   final Map<String, _AppUser> _selected = {};
@@ -36,28 +57,52 @@ class _NewMessagePageState extends State<NewMessagePage> {
   }
 
   Future<void> _loadUsers() async {
-    final snapshot = await Session.db.collection('users').get();
-    final users = snapshot.docs
-        .where((doc) => doc.id != myUid && doc.data()['isDummy'] != true)
-        .map((doc) {
-      final data = doc.data();
-      return _AppUser(
-        uid: doc.id,
-        name: (data['name'] ?? '').toString(),
-        email: (data['email'] ?? '').toString(),
-      );
-    })
-        .where((u) => u.name.isNotEmpty || u.email.isNotEmpty)
-        .toList();
+    try {
+      final branches =
+          (await OrgDirectory.all(refresh: true)).map((b) => b.name).toList();
+      final snapshot = await Session.db.collection('users').get();
+      // People the user blocked aren't offered.
+      final blocked = await ChatService.watchBlocked()
+          .first
+          .catchError((_) => <String, String>{});
+      final me = <String, dynamic>{
+        for (final d in snapshot.docs)
+          if (d.id == myUid) ...d.data(),
+      };
+      final users = [
+        for (final doc in snapshot.docs)
+          if (doc.id != myUid &&
+              doc.data()['isDummy'] != true &&
+              !blocked.containsKey(doc.id) &&
+              MessagingAccess.canMessage(
+                  me: me, other: doc.data(), existingBranches: branches))
+            _AppUser(
+              uid: doc.id,
+              name: (doc.data()['name'] ?? '').toString(),
+              email: (doc.data()['email'] ?? '').toString(),
+              adminOf: MessagingAccess.adminBranchesOf(doc.data(), branches),
+            ),
+      ]
+          .where((u) => u.name.isNotEmpty || u.email.isNotEmpty)
+          .toList()
+        ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
 
-    users.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-
-    if (!mounted) return;
-    setState(() {
-      _allUsers = users;
-      _filtered = users;
-      _loading = false;
-    });
+      if (!mounted) return;
+      setState(() {
+        _unrestricted = MessagingAccess.isUnrestricted(me, branches);
+        _branchless = !_unrestricted &&
+            MessagingAccess.branchesOf(me, branches).isEmpty;
+        _allUsers = users;
+        _filtered = users;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadError = 'Could not load people: $e';
+        _loading = false;
+      });
+    }
   }
 
   void _onSearchChanged(String query) {
@@ -74,6 +119,14 @@ class _NewMessagePageState extends State<NewMessagePage> {
   }
 
   void _toggleSelected(_AppUser user) {
+    if (!_unrestricted &&
+        !_selected.containsKey(user.uid) &&
+        _selected.length >= MessagingAccess.maxGroupOthers) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text(
+              'You can add up to ${MessagingAccess.maxGroupOthers} people to a new group.')));
+      return;
+    }
     setState(() {
       if (_selected.containsKey(user.uid)) {
         _selected.remove(user.uid);
@@ -83,160 +136,73 @@ class _NewMessagePageState extends State<NewMessagePage> {
     });
   }
 
-  Future<String?> _promptGroupName() async {
-    final controller = TextEditingController();
-    return showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Name your group'),
-        content: TextField(
-          controller: controller,
-          decoration: const InputDecoration(hintText: 'Group name (optional)'),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, ''),
-            child: const Text('Skip'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, controller.text.trim()),
-            child: const Text('Create'),
-          ),
-        ],
-      ),
+  void _openChat(String chatId, String title) {
+    if (!mounted) return;
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(
+          builder: (_) => ChatThreadPage(chatId: chatId, title: title)),
     );
   }
 
+  /// Opens the chat with the one person picked, or sends an invite (with a
+  /// short text) to the person or group.
   Future<void> _startChat() async {
-    if (myUid == null || _selected.isEmpty || _creating) return;
+    final me = myUid;
+    if (me == null || _selected.isEmpty || _creating) return;
     setState(() => _creating = true);
-
     try {
-      final myDoc = await Session.db
-          .collection('users')
-          .doc(myUid)
-          .get();
-      final myName = (myDoc.data()?['name'] ?? '').toString();
+      final others = {for (final u in _selected.values) u.uid: u.name};
+      final group = others.length > 1;
+      final first = _selected.values.first;
+      final firstName = first.name.isNotEmpty ? first.name : first.email;
 
-      final isGroup = _selected.length > 1;
-      final firestore = Session.db;
-
-      if (!isGroup) {
-        final other = _selected.values.first;
-        final existing = await firestore
-            .collection('chats')
+      String? again; // a chat they declined, to invite them to again
+      if (!group) {
+        final mine = await ChatService.chats
             .where('type', isEqualTo: 'direct')
-            .where('participants', arrayContains: myUid)
+            .where('participants', arrayContains: me)
             .get();
-
-        DocumentReference<Map<String, dynamic>>? existingRef;
-        for (final doc in existing.docs) {
-          final participants =
-          List<String>.from(doc.data()['participants'] ?? []);
-          if (participants.length == 2 && participants.contains(other.uid)) {
-            existingRef = doc.reference;
+        for (final d in mine.docs) {
+          if (ChatService.otherIn(d.data(), me) != first.uid) continue;
+          final statuses = (d.data()['statuses'] as Map?) ?? const {};
+          if (statuses[first.uid] == 'declined') {
+            again = d.id;
             break;
           }
-        }
-
-        if (existingRef != null) {
-          final data = (await existingRef.get()).data() ?? {};
-          final statuses = Map<String, dynamic>.from(data['statuses'] ?? {});
-          statuses[myUid!] = 'accepted';
-          if (statuses[other.uid] == 'declined') {
-            statuses[other.uid] = 'pending';
+          if (statuses[me] != 'accepted') {
+            await ChatService.respond(d.id, accept: true);
           }
-          await existingRef.update({'statuses': statuses});
-
-          if (mounted) {
-            Navigator.pop(context);
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (context) => ChatThreadPage(
-                  chatId: existingRef!.id,
-                  title: other.name.isNotEmpty ? other.name : other.email,
-                ),
-              ),
-            );
-          }
-          return;
+          return _openChat(d.id, firstName);
         }
+      }
 
-        final docRef = await firestore.collection('chats').add({
-          'type': 'direct',
-          'participants': [myUid, other.uid],
-          'participantNames': {
-            myUid!: myName,
-            other.uid: other.name,
-          },
-          'statuses': {
-            myUid!: 'accepted',
-            other.uid: 'pending',
-          },
-          'createdBy': myUid,
-          'createdAt': FieldValue.serverTimestamp(),
-          'lastMessage': '',
-          'lastMessageAt': FieldValue.serverTimestamp(),
-          'lastMessageSenderId': null,
-        });
+      if (!mounted) return;
+      final invite = await askInvite(context, to: firstName, group: group);
+      if (invite == null) return;
 
-        if (mounted) {
-          Navigator.pop(context);
-          Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (context) => ChatThreadPage(
-                chatId: docRef.id,
-                title: other.name.isNotEmpty ? other.name : other.email,
-              ),
-            ),
-          );
-        }
-      } else {
-        final groupName = await _promptGroupName();
-        if (groupName == null) {
-          setState(() => _creating = false);
-          return;
-        }
-
-        final participants = [myUid!, ..._selected.keys];
-        final participantNames = <String, String>{myUid!: myName};
-        final statuses = <String, String>{myUid!: 'accepted'};
-        for (final u in _selected.values) {
-          participantNames[u.uid] = u.name;
-          statuses[u.uid] = 'pending';
-        }
-
-        final displayName = groupName.isNotEmpty
-            ? groupName
-            : _selected.values.map((u) => u.name).join(', ');
-
-        final docRef = await firestore.collection('chats').add({
-          'type': 'group',
-          'groupName': displayName,
-          'participants': participants,
-          'participantNames': participantNames,
-          'statuses': statuses,
-          'createdBy': myUid,
-          'createdAt': FieldValue.serverTimestamp(),
-          'lastMessage': '',
-          'lastMessageAt': FieldValue.serverTimestamp(),
-          'lastMessageSenderId': null,
-        });
-
-        if (mounted) {
-          Navigator.pop(context);
-          Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (context) => ChatThreadPage(
-                chatId: docRef.id,
-                title: displayName,
-              ),
-            ),
-          );
-        }
+      if (again != null) {
+        await ChatService.inviteAgain(again, first.uid, invite.text);
+        return _openChat(again, firstName);
+      }
+      final id = await ChatService.create(
+        others: others,
+        invite: invite.text,
+        group: group,
+        groupName: invite.groupName,
+      );
+      _openChat(
+          id,
+          !group
+              ? firstName
+              : invite.groupName.isNotEmpty
+                  ? invite.groupName
+                  : others.values.join(', '));
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text(
+                'The invite couldn\'t be sent. You may not be able to message this person.')));
       }
     } finally {
       if (mounted) setState(() => _creating = false);
@@ -264,6 +230,17 @@ class _NewMessagePageState extends State<NewMessagePage> {
               ),
             ),
           ),
+          if (!_loading && _loadError == null && !_unrestricted)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Text(
+                _branchless
+                    ? 'You haven\'t joined a charity yet, so you can message charity admins only.'
+                    : 'You can message people in your charities.',
+                style: const TextStyle(
+                    color: CharityConnectTheme.secondaryTextColor),
+              ),
+            ),
           if (_selected.isNotEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16.0),
@@ -284,8 +261,10 @@ class _NewMessagePageState extends State<NewMessagePage> {
           Expanded(
             child: _loading
                 ? const Center(child: CircularProgressIndicator())
+                : _loadError != null
+                ? EmptyState(icon: Icons.error_outline, message: _loadError!)
                 : _filtered.isEmpty
-                ? const Center(child: Text('No users found'))
+                ? const Center(child: Text('No one to message found'))
                 : ListView.builder(
               itemCount: _filtered.length,
               itemBuilder: (context, index) {
@@ -296,7 +275,9 @@ class _NewMessagePageState extends State<NewMessagePage> {
                   onChanged: (_) => _toggleSelected(u),
                   secondary: const PersonAvatar(radius: 20),
                   title: Text(u.name.isNotEmpty ? u.name : 'Unnamed User'),
-                  subtitle: Text(u.email),
+                  subtitle: Text(u.adminOf.isEmpty
+                      ? u.email
+                      : 'Admin of ${u.adminOf.join(', ')}\n${u.email}'),
                 );
               },
             ),

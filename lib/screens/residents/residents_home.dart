@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../constants.dart';
 import '../../theme.dart';
 import 'announcements_page.dart';
+import 'package:rmhconnect/services/announcement_service.dart';
 import 'event_detail_page.dart';
 import 'package:rmhconnect/widgets/app_cards.dart';
 import 'package:rmhconnect/services/live_events.dart';
@@ -22,9 +23,17 @@ class ResidentsHome extends StatefulWidget {
 class _ResidentsHomeState extends State<ResidentsHome> {
   _TimeFilter _timeFilter = _TimeFilter.any;
 
-  /// Upcoming events in the volunteer's branches, kept live.
-  late final Stream<List<Map<String, dynamic>>> _events =
-      watchJoinedBranchEvents();
+  /// Upcoming events from the volunteer's charities and organizations, live.
+  late final Stream<List<Map<String, dynamic>>> _events = watchMyEvents();
+
+  /// Announcements feed, shared by the tab's unread count and the list.
+  final AnnouncementFeed _announcements = AnnouncementFeed();
+
+  @override
+  void dispose() {
+    _announcements.dispose();
+    super.dispose();
+  }
 
   List<Map<String, dynamic>> _applyTimeFilter(List<Map<String, dynamic>> events) {
     if (_timeFilter == _TimeFilter.any) return events;
@@ -55,15 +64,42 @@ class _ResidentsHomeState extends State<ResidentsHome> {
           children: [
             Container(
               color: CharityConnectTheme.primaryColor,
-              child: const TabBar(
+              child: TabBar(
                 labelColor: Colors.white,
                 unselectedLabelColor: Colors.white60,
                 indicatorColor: Colors.white,
                 indicatorWeight: 3,
-                labelStyle: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                labelStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
                 tabs: [
-                  Tab(text: 'Upcoming Events'),
-                  Tab(text: 'Announcements'),
+                  const Tab(text: 'Upcoming Events'),
+                  ListenableBuilder(
+                    listenable: _announcements,
+                    builder: (context, _) {
+                      final n = _announcements
+                          .unreadCount(Session.auth.currentUser?.uid);
+                      return Tab(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Text('Announcements'),
+                            if (n > 0) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: CharityConnectTheme.errorColor,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Text('$n',
+                                    style: const TextStyle(
+                                        color: Colors.white, fontSize: 11, fontWeight: FontWeight.w700)),
+                              ),
+                            ],
+                          ],
+                        ),
+                      );
+                    },
+                  ),
                 ],
               ),
             ),
@@ -176,7 +212,7 @@ class _ResidentsHomeState extends State<ResidentsHome> {
                       ),
                     ],
                   ), // Events tab
-                  const AnnouncementsPage(),
+                  AnnouncementsPage(feed: _announcements),
                 ],
               ),
             ),

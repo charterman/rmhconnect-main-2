@@ -1,0 +1,353 @@
+rules_version = '2';
+
+// DRAFT, not published. Before using it, copy the Messaging section from
+// firestore.rules, which limits who can start a chat with whom.
+
+// Security rules for Charity Connect.
+//
+// Who can see a charity's (branch's) events and announcements:
+//   • its admins and super admins
+//   • volunteers approved to join it (the charity's name is in their
+//     users/{uid}.orgs, which only admins can add to)
+//   • members of an organization the charity approved to follow it, but only
+//     for the items the organization's leaders shared (sharedWithOrgs), plus
+//     those leaders while choosing what to share.
+//
+// A user can't give themselves a role, a charity, an organization, hours or a
+// red flag: those fields on users/{uid} change only through admins (and
+// organization leaders, for their own organization).
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── Who is asking ─────────────────────────────────────────────────────
+
+    function signedIn() { return request.auth != null; }
+    function uid() { return request.auth.uid; }
+    function path(p) { return /databases/$(database)/documents/$(p); }
+
+    function me() { return get(path('users/' + uid())).data; }
+    function myRole() { return me().get('role', null); }
+    function myOrgs() { return me().get('orgs', []); }
+    function myPartnerOrgs() { return me().get('partnerOrgs', []); }
+
+    function isSuper() {
+      let r = myRole();
+      return r == 'super_admin' || (r is map && r.values().hasAny(['super_admin']));
+    }
+    // Admin of at least one branch (or super admin).
+    function isAnyAdmin() {
+      let r = myRole();
+      return isSuper() || r == 'admin' || (r is map && r.values().hasAny(['admin']));
+    }
+    // Admin of the branch called [name].
+    function adminOf(name) {
+      let r = myRole();
+      return isSuper()
+          || (r is map && r.get(name, '') == 'admin')
+          || (r == 'admin' && me().get('location', '') == name);
+    }
+
+    // ── Branches (charities) ──────────────────────────────────────────────
+
+    function branch(branchId) { return get(path('organizations/' + branchId)).data; }
+    function adminOfBranch(branchId) { return adminOf(branch(branchId).get('name', '')); }
+    function memberOfBranch(branchId) { return myOrgs().hasAny([branch(branchId).get('name', '')]); }
+
+    // ── Organizations (partner orgs) ──────────────────────────────────────
+
+    function leaderOf(orgId) {
+      return orgId is string
+          && exists(path('partnerOrgs/' + orgId))
+          && get(path('partnerOrgs/' + orgId)).data.get('leaders', []).hasAny([uid()]);
+    }
+    function followApproved(orgId, branchId) {
+      return exists(path('partnerFollows/' + orgId + '_' + branchId))
+          && get(path('partnerFollows/' + orgId + '_' + branchId)).data.status == 'approved';
+    }
+    // A leader of one of the user's first three organizations whose
+    // organization the branch approved (lets leaders browse what to share).
+    function leadsFollower(branchId) {
+      let ids = myPartnerOrgs();
+      return (ids.size() > 0 && leaderOf(ids[0]) && followApproved(ids[0], branchId))
+          || (ids.size() > 1 && leaderOf(ids[1]) && followApproved(ids[1], branchId))
+          || (ids.size() > 2 && leaderOf(ids[2]) && followApproved(ids[2], branchId));
+    }
+
+    // Can see everything in the branch.
+    function canSeeBranch(branchId) {
+      return adminOfBranch(branchId) || memberOfBranch(branchId) || leadsFollower(branchId);
+    }
+    // An item shared with one of the user's organizations.
+    function sharedWithMe(item) {
+      return item.get('sharedWithOrgs', []).hasAny(myPartnerOrgs());
+    }
+
+    // Only the list fields [field] lost or gained the single value [v].
+    function onlyAddsOrRemoves(field, v) {
+      let before = resource.data.get(field, []).toSet();
+      let after = request.resource.data.get(field, []).toSet();
+      return after.difference(before).hasOnly([v]) && before.difference(after).hasOnly([v]);
+    }
+    function changedKeys() { return request.resource.data.diff(resource.data).affectedKeys(); }
+
+    // The document id ends with "_<the user's uid>" (requests and
+    // applications are stored as <thing>_<uid>), so users can check for
+    // their own even before it exists.
+    function isMineById(docId) { return docId.matches('.*_' + uid()); }
+
+    // Leader of [orgId] once this write is done (an organization being
+    // created in the same batch counts).
+    function leaderOfAfter(orgId) {
+      return orgId is string && orgId != ''
+          && getAfter(path('partnerOrgs/' + orgId)).data.get('leaders', []).hasAny([uid()]);
+    }
+
+    // A leader switching sharing of one event / announcement for their
+    // organization, which the branch approved.
+    function leaderSharing(branchId) {
+      let org = request.resource.data.get('sharedChangedBy', '');
+      return changedKeys().hasOnly(['sharedWithOrgs', 'sharedChangedBy'])
+          && onlyAddsOrRemoves('sharedWithOrgs', org)
+          && leaderOf(org)
+          && followApproved(org, branchId);
+    }
+
+    // ── Users ─────────────────────────────────────────────────────────────
+
+    // Fields only admins (or org leaders, for partnerOrgs) may set.
+    function protectedUserFields() {
+      return ['role', 'redFlag', 'redFlagReason', 'redFlaggedBy', 'redFlaggedByName',
+              'redFlaggedAt', 'hoursVolunteered', 'shiftsCompleted', 'badges',
+              'isDummy', 'createdBy'];
+    }
+    function grantsSuperAdmin(data) {
+      let r = data.get('role', null);
+      return r == 'super_admin' || (r is map && r.values().hasAny(['super_admin']));
+    }
+    // A list on the profile only shrank (the user leaving something).
+    function onlyRemoved(field) {
+      return resource.data.get(field, []).toSet().hasAll(request.resource.data.get(field, []));
+    }
+
+    match /users/{userId} {
+      allow read: if signedIn();
+
+      // Sign-up: your own profile, with no role, charities or organizations.
+      // Admins may also create offline ("dummy") volunteers for their branch.
+      allow create: if signedIn() && (
+        (userId == uid()
+          && request.resource.data.get('role', {}) == {}
+          && request.resource.data.get('orgs', []).size() == 0
+          && request.resource.data.get('partnerOrgs', []).size() == 0
+          && !request.resource.data.keys().hasAny(protectedUserFields().removeAll(['role'])))
+        || (isAnyAdmin()
+          && request.resource.data.get('isDummy', false) == true
+          && request.resource.data.get('orgs', []).size() == 1
+          && adminOf(request.resource.data.orgs[0])
+          && !grantsSuperAdmin(request.resource.data))
+      );
+
+      allow update: if signedIn() && (
+        // Yourself: anything except the protected fields; you can only leave
+        // charities and organizations, not add yourself to them.
+        (userId == uid()
+          && !changedKeys().hasAny(protectedUserFields())
+          && (!changedKeys().hasAny(['orgs']) || onlyRemoved('orgs'))
+          && (!changedKeys().hasAny(['partnerOrgs']) || onlyRemoved('partnerOrgs'))
+          && (!changedKeys().hasAny(['userId']) || !('userId' in resource.data)))
+        // Admins: approving charity members, roles, hours, red flags, etc.
+        // Only a super admin can make someone a super admin.
+        || (isAnyAdmin()
+          && (isSuper() || !grantsSuperAdmin(request.resource.data)))
+        // Organization leaders: adding or removing one person from their own
+        // organization.
+        || (changedKeys().hasOnly(['partnerOrgs', 'partnerOrgsChangedBy'])
+          && onlyAddsOrRemoves('partnerOrgs', request.resource.data.get('partnerOrgsChangedBy', ''))
+          && leaderOfAfter(request.resource.data.get('partnerOrgsChangedBy', '')))
+      );
+
+      allow delete: if signedIn() && (userId == uid() || isSuper());
+
+      match /adminNotes/{noteId} {
+        allow read, write: if signedIn() && isAnyAdmin();
+      }
+      match /history/{entryId} {
+        allow read: if signedIn() && (userId == uid() || isAnyAdmin());
+        allow write: if signedIn() && isAnyAdmin();
+      }
+    }
+
+    // Emails that become admins at sign-up.
+    match /admins/{docId} {
+      allow read: if signedIn();
+      allow write: if signedIn() && isSuper();
+    }
+
+    // ── Branches and their content ────────────────────────────────────────
+
+    match /organizations/{branchId} {
+      // The list of charities is public to signed-in users (Discover).
+      allow read: if signedIn();
+      allow create, delete: if signedIn() && isSuper();
+      allow update: if signedIn() && (isSuper()
+        || (adminOf(resource.data.get('name', '')) && !changedKeys().hasAny(['name'])));
+
+      match /activities/{eventId} {
+        allow read: if signedIn() && (canSeeBranch(branchId) || sharedWithMe(resource.data));
+        allow create, delete: if signedIn() && adminOfBranch(branchId);
+        allow update: if signedIn() && (adminOfBranch(branchId) || leaderSharing(branchId));
+
+        match /participants/{participantId} {
+          allow read: if signedIn() && (participantId == uid()
+            || canSeeBranch(branchId)
+            || sharedWithMe(get(path('organizations/' + branchId + '/activities/' + eventId)).data));
+          allow create, update: if signedIn() && adminOfBranch(branchId);
+          // Leaving an event, or an admin removing someone.
+          allow delete: if signedIn() && (participantId == uid() || adminOfBranch(branchId));
+        }
+      }
+
+      match /announcements/{announcementId} {
+        allow read: if signedIn() && (canSeeBranch(branchId) || sharedWithMe(resource.data));
+        allow create, delete: if signedIn() && adminOfBranch(branchId);
+        allow update: if signedIn() && (
+          adminOfBranch(branchId)
+          || leaderSharing(branchId)
+          // Someone who can see it marking it as seen.
+          || (changedKeys().hasOnly(['readBy'])
+            && onlyAddsOrRemoves('readBy', uid())
+            && (canSeeBranch(branchId) || sharedWithMe(resource.data)))
+        );
+      }
+    }
+
+    // ── Event sign-up requests ────────────────────────────────────────────
+
+    function canSeeEvent(branchId, eventId) {
+      return canSeeBranch(branchId)
+        || sharedWithMe(get(path('organizations/' + branchId + '/activities/' + eventId)).data);
+    }
+
+    match /eventRequests/{requestId} {
+      allow read: if signedIn() && (isMineById(requestId) || isAnyAdmin());
+      // Asking for a spot (or asking again) in an event you can see.
+      allow create, update: if signedIn() && (
+        (request.resource.data.uid == uid()
+          && requestId == request.resource.data.eventId + '_' + uid()
+          && request.resource.data.status == 'pending'
+          && canSeeEvent(request.resource.data.orgId, request.resource.data.eventId))
+        || (resource != null && adminOf(resource.data.get('orgName', '')))
+      );
+      allow delete: if signedIn() && (resource.data.uid == uid() || isAnyAdmin());
+    }
+
+    match /adminAlerts/{alertId} {
+      allow read, write: if signedIn() && isAnyAdmin();
+    }
+
+    // ── Applying to a charity ─────────────────────────────────────────────
+
+    match /charityApplications/{appId} {
+      allow read: if signedIn() && (isMineById(appId) || isAnyAdmin());
+      // Your own application, always as pending.
+      allow create: if signedIn()
+        && request.resource.data.uid == uid()
+        && appId == request.resource.data.branchId + '_' + uid()
+        && request.resource.data.status == 'pending';
+      allow update: if signedIn() && (
+        adminOf(resource.data.get('branchName', ''))
+        || (resource.data.uid == uid()
+          && request.resource.data.uid == uid()
+          && request.resource.data.status == 'pending')
+      );
+      allow delete: if signedIn() && (resource.data.uid == uid()
+        || adminOf(resource.data.get('branchName', '')));
+    }
+
+    // ── Organizations ─────────────────────────────────────────────────────
+
+    match /partnerOrgs/{orgId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.createdBy == uid()
+        && request.resource.data.leaders == [uid()];
+      allow update: if signedIn()
+        && resource.data.get('leaders', []).hasAny([uid()])
+        && request.resource.data.get('leaders', []).size() > 0;
+      allow delete: if signedIn() && (resource.data.get('leaders', []).hasAny([uid()]) || isSuper());
+    }
+
+    match /partnerOrgMembers/{memberId} {
+      allow read: if signedIn() && (isMineById(memberId)
+        || resource.data.uid == uid()
+        || leaderOf(resource.data.orgId));
+      allow create: if signedIn() && request.resource.data.uid == uid()
+        && memberId == request.resource.data.orgId + '_' + uid()
+        && (
+          // Asking to join.
+          (request.resource.data.status == 'pending' && request.resource.data.role == 'member')
+          // The creator, in the same write that creates the organization.
+          || (request.resource.data.role == 'leader'
+            && getAfter(path('partnerOrgs/' + request.resource.data.orgId)).data
+                 .get('leaders', []).hasAny([uid()]))
+        );
+      allow update: if signedIn() && (
+        leaderOf(resource.data.orgId)
+        || (resource.data.uid == uid()
+          && request.resource.data.uid == uid()
+          && request.resource.data.status == 'pending'
+          && request.resource.data.role == 'member')
+      );
+      allow delete: if signedIn() && (resource.data.uid == uid() || leaderOf(resource.data.orgId));
+    }
+
+    match /partnerFollows/{followId} {
+      // Which organizations follow which charities isn't private.
+      allow read: if signedIn();
+      // A leader asking a charity, as pending.
+      allow create: if signedIn()
+        && leaderOf(request.resource.data.orgId)
+        && followId == request.resource.data.orgId + '_' + request.resource.data.branchId
+        && request.resource.data.status == 'pending';
+      allow update: if signedIn() && (
+        adminOf(resource.data.get('branchName', ''))
+        || (leaderOf(resource.data.orgId) && request.resource.data.status == 'pending')
+      );
+      allow delete: if signedIn() && (leaderOf(resource.data.orgId)
+        || adminOf(resource.data.get('branchName', '')));
+    }
+
+    // ── Messages ──────────────────────────────────────────────────────────
+
+    match /chats/{chatId} {
+      allow read: if signedIn() && uid() in resource.data.participants;
+      allow create: if signedIn()
+        && request.resource.data.participants.hasAny([uid()])
+        && request.resource.data.get('createdBy', uid()) == uid();
+      // Participants accept / decline, send (lastMessage), invite, or leave.
+      allow update: if signedIn() && uid() in resource.data.participants;
+      allow delete: if signedIn() && resource.data.get('createdBy', '') == uid();
+
+      match /messages/{messageId} {
+        function inChat() {
+          return uid() in get(path('chats/' + chatId)).data.participants;
+        }
+        allow read: if signedIn() && inChat();
+        allow create: if signedIn() && inChat() && request.resource.data.senderId == uid();
+        allow update: if false;
+        // The sender, or the group's creator deleting the whole group.
+        allow delete: if signedIn() && (resource.data.senderId == uid()
+          || get(path('chats/' + chatId)).data.get('createdBy', '') == uid());
+      }
+    }
+
+    // ── Older collections (no longer used by the app) ─────────────────────
+
+    match /adminFlags/{docId} { allow read, write: if signedIn() && isAnyAdmin(); }
+    match /badgeTypes/{docId} { allow read: if signedIn(); allow write: if signedIn() && isAnyAdmin(); }
+    match /eventSignups/{docId} { allow read, write: if signedIn() && isAnyAdmin(); }
+
+    // Everything else is closed.
+  }
+}

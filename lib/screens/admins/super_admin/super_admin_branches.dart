@@ -3,6 +3,8 @@ import 'package:rmhconnect/constants.dart';
 import 'package:flutter/material.dart';
 import 'package:rmhconnect/theme.dart';
 import 'package:rmhconnect/services/session.dart';
+import 'package:rmhconnect/services/org_directory.dart';
+import 'package:rmhconnect/widgets/app_cards.dart';
 
 class SuperAdminBranches extends StatefulWidget {
   const SuperAdminBranches({super.key});
@@ -15,40 +17,40 @@ class _SuperAdminBranchesState extends State<SuperAdminBranches> {
   late TextEditingController namecontrol = TextEditingController();
   late TextEditingController loccontrol = TextEditingController();
 
-  Future<void> addOrganizationBranch(String name, String location) async {
-    try {
-      await Session.db.collection('organizations').add({
-        'name': name,
-        'location': location,
-      });
+  final TextEditingController _searchController = TextEditingController();
+  String _query = '';
 
-      print('Charity "$name" at "$location" added successfully.');
+  void _snack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  /// Adds a branch; refuses a name another branch already uses.
+  Future<bool> addOrganizationBranch(String name, String location) async {
+    try {
+      await OrgDirectory.create(name, location);
+      _snack('Added "${name.trim()}"');
+      return true;
+    } on StateError catch (e) {
+      _snack(e.message);
     } catch (e) {
-      print('Failed to add branch: $e');
+      _snack('Could not add the charity: $e');
+    }
+    return false;
+  }
+
+  /// Deletes only this branch (by its ID), not others with a similar name.
+  Future<void> deleteBranch(String id, String name) async {
+    try {
+      await OrgDirectory.delete(id);
+      _snack('Deleted "$name"');
+    } catch (e) {
+      _snack('Could not delete the charity: $e');
     }
   }
 
-  Future<void> deleteBranchByName(String name) async {
-    final collection = Session.db.collection('organizations');
-
-    try {
-      final querySnapshot = await collection.where('name', isEqualTo: name).get();
-
-      for (var doc in querySnapshot.docs) {
-        await doc.reference.delete();
-      }
-
-      if (querySnapshot.docs.isEmpty) {
-        print("No charity found with name: $name");
-      } else {
-        print("Charity '$name' deleted successfully.");
-      }
-    } catch (e) {
-      print("Error deleting charity: $e");
-    }
-  }
-
-  Future<bool?> showDeleteConfirmationDialog(BuildContext context, String branchName) {
+  Future<bool?> showDeleteConfirmationDialog(
+      BuildContext context, String branchId, String branchName) {
     return showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -61,8 +63,8 @@ class _SuperAdminBranchesState extends State<SuperAdminBranches> {
           ),
           TextButton(
             onPressed: () {
-              deleteBranchByName(branchName);
               Navigator.of(context).pop(true);
+              deleteBranch(branchId, branchName);
             },
             style: TextButton.styleFrom(foregroundColor: Colors.red),
             child: const Text("Delete"),
@@ -118,15 +120,13 @@ class _SuperAdminBranchesState extends State<SuperAdminBranches> {
                               ),
                               SizedBox(width: 20),
                               OutlinedButton(
-                                onPressed: () {
-                                  setState(() {
-                                    nbname = namecontrol.text;
-                                    nbloc = loccontrol.text;
-                                    namecontrol.clear();
-                                    loccontrol.clear();
-                                  });
-                                  addOrganizationBranch(nbname, nbloc);
-                                  Navigator.pop(context);
+                                onPressed: () async {
+                                  final added = await addOrganizationBranch(
+                                      namecontrol.text, loccontrol.text);
+                                  if (!added) return; // keep the dialog open
+                                  namecontrol.clear();
+                                  loccontrol.clear();
+                                  if (context.mounted) Navigator.pop(context);
                                 },
                                 child: Text("Create"),
                               ),
@@ -143,7 +143,17 @@ class _SuperAdminBranchesState extends State<SuperAdminBranches> {
         body: Center(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 18.0),
-              child: StreamBuilder<QuerySnapshot>(
+              child: Column(children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: AppSearchField(
+                    controller: _searchController,
+                    hintText: 'Search by name or location...',
+                    onChanged: (v) =>
+                        setState(() => _query = v.trim().toLowerCase()),
+                  ),
+                ),
+                Expanded(child: StreamBuilder<QuerySnapshot>(
                 stream: Session.db.collection('organizations').snapshots(),
                 builder: (context, snapshot) {
                   if (snapshot.connectionState == ConnectionState.waiting) {
@@ -153,9 +163,22 @@ class _SuperAdminBranchesState extends State<SuperAdminBranches> {
                     return const Center(child: Text("No organizations found."));
                   }
 
-                  final orgDocs = snapshot.data!.docs;
+                  final orgDocs = snapshot.data!.docs
+                      .where((d) => Branch(d.id, d.data() as Map<String, dynamic>)
+                          .matches(_query))
+                      .toList()
+                    ..sort((a, b) => ((a.data() as Map)['name'] ?? '')
+                        .toString()
+                        .toLowerCase()
+                        .compareTo(((b.data() as Map)['name'] ?? '')
+                            .toString()
+                            .toLowerCase()));
+                  if (orgDocs.isEmpty) {
+                    return const Center(child: Text("No charities match your search."));
+                  }
 
                   return ListView.builder(
+                    padding: const EdgeInsets.only(top: 8, bottom: 80),
                     itemCount: orgDocs.length,
                     itemBuilder: (context, index) {
                       final data = orgDocs[index].data() as Map<String, dynamic>;
@@ -185,7 +208,8 @@ class _SuperAdminBranchesState extends State<SuperAdminBranches> {
                             subtitle: Text(nbloc, style: const TextStyle(fontSize: 18, fontStyle: FontStyle.italic)),
                             trailing: GestureDetector(
                                 onTap: () async {
-                                  showDeleteConfirmationDialog(context, nbname);
+                                  showDeleteConfirmationDialog(
+                                      context, orgDocs[index].id, nbname);
                                 },
                                 child: const Icon(Icons.delete, color: Colors.red, size: 30),
                               )
@@ -195,7 +219,8 @@ class _SuperAdminBranchesState extends State<SuperAdminBranches> {
                     },
                   );
                 },
-              ),
+              )),
+              ]),
             )
         )
     );

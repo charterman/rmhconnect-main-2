@@ -192,13 +192,18 @@ class _AccountSettingsSheetState extends State<_AccountSettingsSheet> {
               _toRemove.clear();
             }),
           ),
+          ListTile(
+            contentPadding: const EdgeInsets.only(left: 32, right: 16),
+            leading: const CircleAvatar(
+              radius: 18,
+              backgroundColor: Color(0xFFE8EEFB),
+              child: Icon(Icons.logout, color: CharityConnectTheme.primaryColor),
+            ),
+            title: const Text('Log out'),
+            onTap: () => _closeThen(AccountManager.logOutCurrent),
+          ),
           const Divider(height: 1),
         ],
-        ListTile(
-          leading: const Icon(Icons.logout),
-          title: const Text('Log out'),
-          onTap: () => _closeThen(AccountManager.logOutCurrent),
-        ),
         ListTile(
           leading: const Icon(Icons.delete, color: Colors.red),
           title: const Text('Delete Account', style: TextStyle(color: Colors.red)),

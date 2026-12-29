@@ -4,6 +4,8 @@ import 'package:intl/intl.dart';
 import 'package:rmhconnect/services/volunteer_service.dart';
 import 'package:rmhconnect/theme.dart';
 import 'package:rmhconnect/services/session.dart';
+import 'package:rmhconnect/services/org_directory.dart';
+import 'package:rmhconnect/services/roles.dart';
 
 enum PostType { event, announcement }
 
@@ -29,30 +31,9 @@ Future<List<String>> fetchPostableBranches() async {
     return names;
   }
 
-  if (roleField is String) {
-    if (roleField == 'super_admin') return allOrgNames();
-    if (roleField == 'admin') {
-      final loc = userDoc.data()?['location'] as String?;
-      return (loc != null && loc.isNotEmpty) ? [loc] : [];
-    }
-    return [];
-  }
-
-  if (roleField is Map) {
-    final roleMap = Map<String, dynamic>.from(roleField);
-    final isSuperAdmin =
-        roleMap.values.any((v) => v.toString() == 'super_admin');
-    if (isSuperAdmin) return allOrgNames();
-
-    final adminOrgs = roleMap.entries
-        .where((e) => e.value.toString() == 'admin')
-        .map((e) => e.key)
-        .toList();
-    adminOrgs.sort();
-    return adminOrgs;
-  }
-
-  return [];
+  if (Roles.isSuperAdmin(roleField)) return allOrgNames();
+  // Branches they admin that still exist (deleted ones are left out).
+  return Roles.adminBranches(userDoc.data());
 }
 
 /// Opens the create-post bottom sheet, letting the admin choose an Event or
@@ -61,6 +42,7 @@ Future<List<String>> fetchPostableBranches() async {
 Future<bool> showCreatePostSheet(
   BuildContext context, {
   String? initialOrgName,
+  PostType initialType = PostType.event,
 }) async {
   final branches = await fetchPostableBranches();
 
@@ -82,6 +64,7 @@ Future<bool> showCreatePostSheet(
     builder: (context) => _CreatePostSheet(
       branches: branches,
       initialOrgName: initialOrgName,
+      initialType: initialType,
     ),
   );
 
@@ -91,8 +74,13 @@ Future<bool> showCreatePostSheet(
 class _CreatePostSheet extends StatefulWidget {
   final List<String> branches;
   final String? initialOrgName;
+  final PostType initialType;
 
-  const _CreatePostSheet({required this.branches, this.initialOrgName});
+  const _CreatePostSheet({
+    required this.branches,
+    this.initialOrgName,
+    this.initialType = PostType.event,
+  });
 
   @override
   State<_CreatePostSheet> createState() => _CreatePostSheetState();
@@ -105,7 +93,7 @@ class _CreatePostSheetState extends State<_CreatePostSheet> {
   final _capacityController =
       TextEditingController(text: '${EventType.defaultCapacity(EventType.individual)}');
 
-  PostType _type = PostType.event;
+  late PostType _type = widget.initialType;
   String _eventType = EventType.individual;
   late Set<String> _selectedBranches;
   DateTime _selectedDate = DateTime.now();
@@ -180,15 +168,7 @@ class _CreatePostSheetState extends State<_CreatePostSheet> {
     return e.day != s.day || e.month != s.month || e.year != s.year;
   }
 
-  Future<String?> _orgDocId(String orgName) async {
-    final query = await Session.db
-        .collection('organizations')
-        .where('name', isEqualTo: orgName)
-        .limit(1)
-        .get();
-    if (query.docs.isEmpty) return null;
-    return query.docs.first.id;
-  }
+  Future<String?> _orgDocId(String orgName) => OrgDirectory.idForName(orgName);
 
   Future<void> _submit() async {
     setState(() => _branchError = null);
@@ -249,11 +229,12 @@ class _CreatePostSheetState extends State<_CreatePostSheet> {
               .collection('announcements')
               .add({
             'description': _descriptionController.text.trim(),
-            'url':
-                "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTLn2vN-qAufnhM8t2e4OkZ6-m3Md6_Gk9B7g&s",
             'timestamp': Timestamp.fromDate(DateTime.now()),
             'postedBy': postedBy,
+            'postedByUid': uid,
             'postGroupId': postGroupId,
+            'pinned': false,
+            'readBy': <String>[],
           });
           await ref.update({'id': ref.id});
         }

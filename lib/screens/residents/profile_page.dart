@@ -16,6 +16,7 @@ import 'package:rmhconnect/widgets/account_settings_sheet.dart';
 
 import 'discovery.dart';
 import 'package:rmhconnect/services/session.dart';
+import 'package:rmhconnect/services/org_directory.dart';
 
 class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
@@ -65,13 +66,10 @@ class _ProfilePageState extends State<ProfilePage> {
 
     final tempJoinedOrgs = joinedOrgs.data()?['orgs'] ?? []; // ??[] makes empty list
 
-    for (int i = 0; i < tempJoinedOrgs.length; i++){
-      final querySnapshot = await Session.db.collection("organizations").where('name', isEqualTo: tempJoinedOrgs[i]).get();
-      for (var docSnapshot in querySnapshot.docs) {
-        setState(() {
-          joinedOrganizations.add(docSnapshot.data());
-        });
-      }
+    for (final name in List<String>.from(tempJoinedOrgs)) {
+      final branch = await OrgDirectory.byName(name);
+      if (branch == null || !mounted) continue;
+      setState(() => joinedOrganizations.add(branch.data));
     }
   }
 
@@ -97,30 +95,23 @@ class _ProfilePageState extends State<ProfilePage> {
         }
       });
 
+      if (!mounted) return;
+      // Read each field on its own: someone who hasn't joined a branch has no
+      // location, and one missing field mustn't blank the rest.
+      final data = userDoc.data() ?? <String, dynamic>{};
       setState(() {
-        try{
-          name = userDoc['name'];
-          final rawRole = userDoc['role'];
-          if (rawRole is String) {
-            role = rawRole;
-          } else if (rawRole is Map) {
-            role = Map<String, dynamic>.from(rawRole);
-          } else {
-            role = '';
-          }
-          email = userDoc['email'];
-          hoursVolunteered = (userDoc.data()?['hoursVolunteered'] as num?) ?? 0;
-          shiftsCompleted = (userDoc.data()?['shiftsCompleted'] as num?)?.toInt() ?? 0;
-          location = userDoc['location'];
-          loadOrgNames();
-        }catch(e){
-          name = '';
-          role = '';
-          email = '';
-          location = '';
-        }
+        name = (data['name'] ?? '').toString();
+        final rawRole = data['role'];
+        role = rawRole is Map
+            ? Map<String, dynamic>.from(rawRole)
+            : (rawRole ?? '').toString();
+        email = (data['email'] ?? user.email ?? '').toString();
+        hoursVolunteered = (data['hoursVolunteered'] as num?) ?? 0;
+        shiftsCompleted = (data['shiftsCompleted'] as num?)?.toInt() ?? 0;
+        location = (data['location'] ?? '').toString();
         informationLoaded = true;
       });
+      loadOrgNames();
       _loadUserId(user.uid);
     }
 
@@ -141,6 +132,7 @@ class _ProfilePageState extends State<ProfilePage> {
         .whereType<String>()
         .toList();
 
+    if (!mounted) return;
     setState(() {
       orgNames = names;
       isLoading = false;

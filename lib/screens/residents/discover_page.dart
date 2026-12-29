@@ -6,6 +6,8 @@ import 'package:rmhconnect/theme.dart';
 import 'package:rmhconnect/screens/residents/signuporg.dart';
 import 'package:rmhconnect/widgets/app_cards.dart';
 import 'package:rmhconnect/services/session.dart';
+import 'package:rmhconnect/services/org_directory.dart';
+import 'package:rmhconnect/screens/partners/partner_orgs_page.dart';
 
 class DiscoveryPage extends StatefulWidget {
   const DiscoveryPage({super.key});
@@ -31,16 +33,44 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
       appBar: AppBar(
         automaticallyImplyLeading: false,
         backgroundColor: CharityConnectTheme.primaryColor,
-        title: Text('Organizations', style: titling),
+        title: Text('Charities', style: titling),
         centerTitle: true,
       ),
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+            child: Material(
+              color: CharityConnectTheme.accentColor.withOpacity(0.10),
+              borderRadius: BorderRadius.circular(14),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(14),
+                onTap: () => Navigator.push(context,
+                    MaterialPageRoute(builder: (_) => const PartnerOrgsPage())),
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  child: Row(
+                    children: [
+                      Icon(Icons.groups_2, color: CharityConnectTheme.accentColor),
+                      SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          'Volunteering with a school, company or club? Find your organization',
+                          style: TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      Icon(Icons.chevron_right, color: CharityConnectTheme.accentColor),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
             child: AppSearchField(
               controller: _searchController,
-              hintText: 'Search organizations...',
+              hintText: 'Search by name or location...',
               onChanged: (val) => setState(() => _query = val.toLowerCase()),
             ),
           ),
@@ -57,9 +87,8 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
 
                 final docs = snapshot.data!.docs.where((doc) {
                   if (_query.isEmpty) return true;
-                  final data = doc.data() as Map<String, dynamic>;
-                  final name = (data['name'] ?? '').toString().toLowerCase();
-                  return name.contains(_query);
+                  return Branch(doc.id, doc.data() as Map<String, dynamic>)
+                      .matches(_query.trim());
                 }).toList();
 
                 if (docs.isEmpty) {

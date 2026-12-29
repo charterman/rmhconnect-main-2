@@ -523,6 +523,8 @@ class RequestCard extends StatelessWidget {
     final name = (data['name'] as String?) ?? 'Volunteer';
     final subtitle = [
       if (showEvent) '${data['eventTitle']} · ${data['orgName']}',
+      if ((data['viaOrgName'] ?? '').toString().isNotEmpty)
+        'Through ${data['viaOrgName']}',
       _groupLabel(data) ?? (data['email'] as String? ?? ''),
     ].where((s) => s.isNotEmpty).join('\n');
     return _PersonCard(

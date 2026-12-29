@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:rmhconnect/theme.dart';
 import 'package:rmhconnect/widgets/app_cards.dart';
 import 'package:rmhconnect/services/session.dart';
+import 'package:rmhconnect/services/org_directory.dart';
 
 class Adminbranches extends StatefulWidget {
   const Adminbranches({super.key});
@@ -18,18 +19,9 @@ class _AdminbranchesState extends State<Adminbranches> {
   TextEditingController? _searchController = TextEditingController();
   String? _searchQuery = '';
 
-  Future<void> addOrganizationBranch(String name, String location) async {
-    try {
-      await Session.db.collection('organizations').add({
-        'name': name,
-        'location': location,
-      });
-
-      print('Branch "$name" at "$location" added successfully.');
-    } catch (e) {
-      print('Failed to add branch: $e');
-    }
-  }
+  /// Adds a branch; refuses a name another branch already uses.
+  Future<void> addOrganizationBranch(String name, String location) =>
+      OrgDirectory.create(name, location);
 
   /// Branches this user admins (role map entries whose value is 'admin'),
   /// kept live so a promotion or removal shows straight away.
@@ -100,7 +92,7 @@ class _AdminbranchesState extends State<Adminbranches> {
                     final String orgName = data['name'] ?? '';
                     if (!adminOrgNames.contains(orgName)) return false;
                     if (_searchQuery == null || _searchQuery!.isEmpty) return true;
-                    return orgName.toLowerCase().contains(_searchQuery!);
+                    return Branch(doc.id, data).matches(_searchQuery!.trim());
                   }).toList();
 
                   return ListView(

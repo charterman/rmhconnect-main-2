@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:rmhconnect/screens/Events.dart';
 import 'package:rmhconnect/services/session.dart';
+import 'package:rmhconnect/services/org_directory.dart';
 
 class AdminGetEvents extends StatefulWidget {
   final String orgName;
@@ -19,19 +20,13 @@ class _AdminGetEventsState extends State<AdminGetEvents> {
 
   /// The branch's upcoming events, kept live (one listener for the page).
   late final Stream<QuerySnapshot<Map<String, dynamic>>?> _activities =
-      Stream.fromFuture(
-        Session.db
-            .collection('organizations')
-            .where('name', isEqualTo: orgName)
-            .limit(1)
-            .get(),
-      ).asyncExpand((orgQuery) {
-        if (orgQuery.docs.isEmpty) {
+      Stream.fromFuture(OrgDirectory.idForName(orgName)).asyncExpand((orgId) {
+        if (orgId == null) {
           return Stream<QuerySnapshot<Map<String, dynamic>>?>.value(null);
         }
         return Session.db
             .collection('organizations')
-            .doc(orgQuery.docs.first.id)
+            .doc(orgId)
             .collection('activities')
             .where('dateTime', isGreaterThan: Timestamp.now())
             .orderBy('dateTime')
