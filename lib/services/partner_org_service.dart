@@ -20,8 +20,8 @@ import 'package:rmhconnect/services/session.dart';
 ///   `status`, `fullName`, `email`, `phone`, `photoUrl`, `role`
 ///   ('leader' / 'member'). Approved members also have the org's id in
 ///   `users/{uid}.partnerOrgs`.
-/// - `partnerFollows/{orgId}_{branchId}`: the organization's request to
-///   follow a charity, approved by the charity's admins.
+/// - `partnerFollows/{orgId}_{branchId}`: a charity the organization
+///   follows. Once approved, an organization can follow any charity.
 /// - `sharedWithOrgs` (org ids) on a charity's events and announcements:
 ///   what the organization's leaders chose to show their members.
 class PartnerOrg {
@@ -332,56 +332,26 @@ class PartnerOrgService {
 
   // ── Following charities ───────────────────────────────────────────────────
 
-  /// Asks a charity's admins to let [org] follow it.
-  static Future<void> requestFollow(PartnerOrg org, Branch branch, String note) async {
-    final memberCount = (await members
-            .where('orgId', isEqualTo: org.id)
-            .where('status', isEqualTo: ApplicationStatus.approved)
-            .count()
-            .get())
-        .count;
-    await follows.doc(followId(org.id, branch.id)).set({
-      'orgId': org.id,
-      'orgName': org.name,
-      'orgDescription': org.description,
-      'branchId': branch.id,
-      'branchName': branch.name,
-      'status': ApplicationStatus.pending,
-      'note': note.trim(),
-      'memberCount': memberCount ?? 0,
-      'requestedBy': _uid,
-      'requestedByName': await _myName(),
-      'requestedAt': FieldValue.serverTimestamp(),
-    });
-  }
+  /// Follows a charity. An approved organization needs no further approval;
+  /// the charity still approves each event sign-up.
+  static Future<void> follow(PartnerOrg org, Branch branch) async =>
+      follows.doc(followId(org.id, branch.id)).set({
+        'orgId': org.id,
+        'orgName': org.name,
+        'branchId': branch.id,
+        'branchName': branch.name,
+        'status': ApplicationStatus.approved,
+        'followedBy': _uid,
+        'followedByName': await _myName(),
+        'followedAt': FieldValue.serverTimestamp(),
+      });
 
-  /// The charities [orgId] follows or has asked to follow, live.
+  /// The charities [orgId] follows, live. (Requests from before following
+  /// became immediate have another status.)
   static Stream<List<Map<String, dynamic>>> watchFollowsOf(String orgId) => follows
       .where('orgId', isEqualTo: orgId)
       .snapshots()
       .map((s) => [for (final d in s.docs) {'docId': d.id, ...d.data()}]);
-
-  /// Pending follow requests, live (callers keep only their own charities).
-  static Stream<QuerySnapshot<Map<String, dynamic>>> watchPendingFollows() =>
-      follows.where('status', isEqualTo: ApplicationStatus.pending).snapshots();
-
-  static Future<void> approveFollow(String followDocId) async =>
-      follows.doc(followDocId).update({
-        'status': ApplicationStatus.approved,
-        'decidedBy': _uid,
-        'decidedByName': await _myName(),
-        'decidedAt': FieldValue.serverTimestamp(),
-        'decisionNote': '',
-      });
-
-  static Future<void> declineFollow(String followDocId, String note) async =>
-      follows.doc(followDocId).update({
-        'status': ApplicationStatus.denied,
-        'decidedBy': _uid,
-        'decidedByName': await _myName(),
-        'decidedAt': FieldValue.serverTimestamp(),
-        'decisionNote': note.trim(),
-      });
 
   /// Stops following a charity. Its shared items disappear for members.
   static Future<void> unfollow(String followDocId) => follows.doc(followDocId).delete();

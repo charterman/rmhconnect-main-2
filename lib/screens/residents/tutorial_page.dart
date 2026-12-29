@@ -43,7 +43,7 @@ class _TutorialPageState extends State<TutorialPage> {
     _Step(Icons.waving_hand_outlined, 'Welcome!',
         'This short guide shows you how to use the app. It takes about one minute.\n\nTap the big blue button to go to the next step.'),
     _Step(Icons.explore_outlined, 'Find a charity',
-        'Tap "Discover" at the bottom of the screen to see charities.\n\nTap a charity, then tap "Join" to follow it.'),
+        'Tap "Discover" at the bottom of the screen to see charities.\n\nTap a charity, then tap "Apply" to volunteer with it.'),
     _Step(Icons.event_available_outlined, 'Sign up to volunteer',
         'Open an event and tap "Request to Join".\n\nA staff member will check your request. When you are accepted, the event will say "Approved".'),
     _Step(Icons.chat_bubble_outline, 'Messages',

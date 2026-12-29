@@ -1,7 +1,7 @@
 rules_version = '2';
 
-// DRAFT, not published. Before using it, copy the Messaging section from
-// firestore.rules, which limits who can start a chat with whom.
+// DRAFT, not published. Before using it, copy the Messaging and
+// Organizations sections from firestore.rules, which are newer.
 
 // Security rules for Charity Connect.
 //

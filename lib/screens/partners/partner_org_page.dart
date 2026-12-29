@@ -152,7 +152,7 @@ class _PartnerOrgPageState extends State<PartnerOrgPage> {
             declined
                 ? 'An admin didn\'t approve this organization'
                     '${org.decisionNote.isEmpty ? '.' : ': "${org.decisionNote}"'}'
-                : 'Waiting for an admin to approve this organization. After that you can let people join and ask charities to let you follow them.',
+                : 'Waiting for an admin to approve this organization. After that you can let people join and follow charities.',
             style: const TextStyle(height: 1.35),
           ),
         ),
@@ -191,62 +191,31 @@ class _PartnerOrgPageState extends State<PartnerOrgPage> {
         .toList();
     if (!mounted) return;
     if (branches.isEmpty) return _snack('Your organization already follows every charity.');
-    Branch? picked;
-    final note = TextEditingController();
-    final ok = await showDialog<bool>(
+    final picked = await showDialog<Branch>(
       context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setLocal) => AlertDialog(
-          title: const Text('Follow a charity'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('The charity\'s staff will review your request.',
-                    style: TextStyle(color: CharityConnectTheme.secondaryTextColor)),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<Branch>(
-                  isExpanded: true,
-                  value: picked,
-                  decoration: const InputDecoration(
-                      labelText: 'Charity', border: OutlineInputBorder()),
-                  items: [
-                    for (final b in branches)
-                      DropdownMenuItem(value: b, child: Text(b.name, overflow: TextOverflow.ellipsis)),
-                  ],
-                  onChanged: (b) => setLocal(() => picked = b),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: note,
-                  maxLines: 3,
-                  textCapitalization: TextCapitalization.sentences,
-                  decoration: const InputDecoration(
-                    labelText: 'Message to the charity (optional)',
-                    hintText: 'Who you are and how you\'d like to help',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-              ],
+      builder: (context) => SimpleDialog(
+        title: const Text('Follow a charity'),
+        children: [
+          for (final b in branches)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, b),
+              child: ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.home_work_outlined,
+                    color: CharityConnectTheme.primaryColor),
+                title: Text(b.name),
+                subtitle: b.location.isEmpty ? null : Text(b.location),
+              ),
             ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-            ElevatedButton(
-              onPressed: picked == null ? null : () => Navigator.pop(context, true),
-              child: const Text('Send request'),
-            ),
-          ],
-        ),
+        ],
       ),
     );
-    final text = note.text;
-    note.dispose();
-    if (ok != true || picked == null) return;
-    await _run(() => PartnerOrgService.requestFollow(org, picked!, text),
-        'Request sent to ${picked!.name}');
+    if (picked != null) await _follow(org, picked);
   }
+
+  Future<void> _follow(PartnerOrg org, Branch branch) => _run(
+      () => PartnerOrgService.follow(org, branch),
+      'Now following ${branch.name}. Choose what to share with your members.');
 
   // ── Tabs ──────────────────────────────────────────────────────────────────
 
@@ -423,12 +392,15 @@ class _PartnerOrgPageState extends State<PartnerOrgPage> {
             padding: const EdgeInsets.all(16),
             children: [
               const Text(
-                'Follow a charity to volunteer with it as a group. Once its staff approve, choose which of its events and announcements your members can see.',
+                'Follow any charity to volunteer with it as a group, then choose which of its events and announcements your members can see. The charity still approves each event sign-up.',
                 style: TextStyle(color: CharityConnectTheme.secondaryTextColor, height: 1.4),
               ),
               const SizedBox(height: 12),
               ElevatedButton.icon(
-                onPressed: () => _followCharity(org, {for (final f in follows) f['branchId'] as String}),
+                onPressed: () => _followCharity(org, {
+                  for (final f in follows)
+                    if (f['status'] == ApplicationStatus.approved) f['branchId'] as String,
+                }),
                 icon: const Icon(Icons.add),
                 label: const Text('Follow a charity'),
               ),
@@ -444,21 +416,6 @@ class _PartnerOrgPageState extends State<PartnerOrgPage> {
                         Text((f['branchName'] ?? '').toString(),
                             style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
                         const SizedBox(height: 4),
-                        Text(
-                          switch (f['status']) {
-                            ApplicationStatus.approved => 'Approved',
-                            ApplicationStatus.pending => 'Waiting for the charity to approve',
-                            _ => 'Not approved'
-                                '${(f['decisionNote'] ?? '').toString().isNotEmpty ? ': "${f['decisionNote']}"' : ''}',
-                          },
-                          style: TextStyle(
-                            color: f['status'] == ApplicationStatus.approved
-                                ? Colors.green.shade700
-                                : f['status'] == ApplicationStatus.pending
-                                    ? CharityConnectTheme.secondaryTextColor
-                                    : CharityConnectTheme.errorColor,
-                          ),
-                        ),
                         const SizedBox(height: 8),
                         Wrap(
                           spacing: 8,
@@ -477,6 +434,16 @@ class _PartnerOrgPageState extends State<PartnerOrgPage> {
                                 ),
                                 icon: const Icon(Icons.visibility_outlined),
                                 label: const Text('Choose what to share'),
+                              )
+                            else
+                              // Asked for before following became immediate.
+                              ElevatedButton.icon(
+                                onPressed: () => _follow(
+                                    org,
+                                    Branch(f['branchId'] as String,
+                                        {'name': f['branchName']})),
+                                icon: const Icon(Icons.add),
+                                label: const Text('Follow now'),
                               ),
                             TextButton(
                               onPressed: () async {
@@ -485,9 +452,9 @@ class _PartnerOrgPageState extends State<PartnerOrgPage> {
                                   await _run(() => PartnerOrgService.unfollow(f['docId']), 'Stopped following');
                                 }
                               },
-                              child: Text(f['status'] == ApplicationStatus.pending
-                                  ? 'Cancel request'
-                                  : 'Stop following'),
+                              child: Text(f['status'] == ApplicationStatus.approved
+                                  ? 'Stop following'
+                                  : 'Remove'),
                             ),
                           ],
                         ),

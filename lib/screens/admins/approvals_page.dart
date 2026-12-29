@@ -24,9 +24,8 @@ class _Feed {
 /// Admin inbox, in two tabs.
 ///
 /// People: volunteers applying to the admin's charities, sign-ups for those
-/// charities' events, and milestones. Organizations: new organizations
-/// (every admin sees and can decide on these), and organizations asking to
-/// follow one of the admin's charities.
+/// charities' events, and milestones. Organizations: new organizations,
+/// which every admin sees and can decide on.
 class ApprovalsPage extends StatefulWidget {
   const ApprovalsPage({super.key});
 
@@ -36,7 +35,7 @@ class ApprovalsPage extends StatefulWidget {
 
 class _ApprovalsPageState extends State<ApprovalsPage> {
   final _applications = _Feed(), _signUps = _Feed(), _alerts = _Feed();
-  final _newOrgs = _Feed(), _follows = _Feed();
+  final _newOrgs = _Feed();
   final List<StreamSubscription> _subs = [];
 
   /// The charities this admin looks after; null while loading.
@@ -47,7 +46,6 @@ class _ApprovalsPageState extends State<ApprovalsPage> {
   final Map<String, Future<Map<String, dynamic>>> _creators = {};
 
   int _peopleView = 0;
-  int _orgView = 0;
 
   @override
   void initState() {
@@ -72,7 +70,6 @@ class _ApprovalsPageState extends State<ApprovalsPage> {
     listen(_alerts,
         VolunteerService.alerts.where('dismissed', isEqualTo: false).snapshots());
     listen(_newOrgs, PartnerOrgService.watchPendingOrgs());
-    listen(_follows, PartnerOrgService.watchPendingFollows());
   }
 
   @override
@@ -118,7 +115,6 @@ class _ApprovalsPageState extends State<ApprovalsPage> {
     final signUps = _items(_signUps, 'orgName');
     final alerts = _items(_alerts);
     final newOrgs = _items(_newOrgs);
-    final follows = _items(_follows, 'branchName');
     int n(List? l) => l?.length ?? 0;
     String label(String text, int count) => count == 0 ? text : '$text ($count)';
 
@@ -135,7 +131,7 @@ class _ApprovalsPageState extends State<ApprovalsPage> {
             indicatorColor: Colors.white,
             tabs: [
               Tab(text: label('People', n(applications) + n(signUps))),
-              Tab(text: label('Organizations', n(newOrgs) + n(follows))),
+              Tab(text: label('Organizations', n(newOrgs))),
             ],
           ),
         ),
@@ -155,18 +151,7 @@ class _ApprovalsPageState extends State<ApprovalsPage> {
                 () => _alertsList(alerts),
               ],
             ),
-            _section(
-              selected: _orgView,
-              onSelect: (i) => setState(() => _orgView = i),
-              labels: [
-                label('New organizations', n(newOrgs)),
-                label('Follow requests', n(follows)),
-              ],
-              views: [
-                () => _newOrgsList(newOrgs),
-                () => _followsList(follows),
-              ],
-            ),
+            _newOrgsList(newOrgs),
           ],
         ),
       ),
@@ -293,84 +278,6 @@ class _ApprovalsPageState extends State<ApprovalsPage> {
               if (note == null) return;
               await _run(() => MembershipService.deny(doc.id, note), 'Declined $name');
             },
-          );
-        },
-      );
-
-  Widget _followsList(List<_Doc>? items) => _list(
-        _follows,
-        _byTime(items, 'requestedAt'),
-        empty: const EmptyState(
-            icon: Icons.groups_2_outlined,
-            message: 'No organizations waiting to follow your charities.'),
-        card: (doc) {
-          final d = doc.data();
-          final org = (d['orgName'] ?? 'Organization').toString();
-          final about = (d['orgDescription'] ?? '').toString();
-          final note = (d['note'] ?? '').toString();
-          return Card(
-            margin: const EdgeInsets.only(bottom: 14),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Wants to follow ${d['branchName']}',
-                      style: const TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                          color: CharityConnectTheme.primaryColor)),
-                  const SizedBox(height: 6),
-                  Text(org, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-                  Text(
-                    '${d['memberCount'] ?? 0} approved members · requested by ${d['requestedByName'] ?? 'a leader'}',
-                    style: const TextStyle(fontSize: 12.5, color: CharityConnectTheme.secondaryTextColor),
-                  ),
-                  if (about.isNotEmpty) Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Text(about),
-                  ),
-                  if (note.isNotEmpty) Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Text('"$note"', style: const TextStyle(fontStyle: FontStyle.italic)),
-                  ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'If approved, its leaders choose which of your events and announcements their members see. Members sign up for events through the organization, and you still approve each sign-up.',
-                    style: TextStyle(fontSize: 12, color: CharityConnectTheme.secondaryTextColor),
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: () async {
-                            final reason = await askDeclineReason(context, org);
-                            if (reason == null) return;
-                            await _run(() => PartnerOrgService.declineFollow(doc.id, reason),
-                                'Declined $org');
-                          },
-                          icon: const Icon(Icons.close),
-                          label: const Text('Decline'),
-                          style: OutlinedButton.styleFrom(
-                              foregroundColor: CharityConnectTheme.errorColor),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          onPressed: () => _run(() => PartnerOrgService.approveFollow(doc.id),
-                              '$org now follows ${d['branchName']}'),
-                          icon: const Icon(Icons.check),
-                          label: const Text('Approve'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
           );
         },
       );

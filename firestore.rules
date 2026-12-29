@@ -10,8 +10,8 @@ rules_version = '2';
 //
 // Joining a charity needs an approved application (charityApplications):
 // volunteers can't add a charity to their own users/{uid}.orgs, only leave
-// one. Organizations (partnerOrgs) follow charities once approved
-// (partnerFollows); their leaders add members and pick what to share
+// one. Organizations (partnerOrgs) are approved by an admin, then can follow
+// any charity (partnerFollows); their leaders add members and pick what to share
 // (sharedWithOrgs on events and announcements).
 //
 // (A stricter version that also limits who can read events and
@@ -103,7 +103,7 @@ service cloud.firestore {
       return resource.data.get(field, []).toSet().hasAll(request.resource.data.get(field, []));
     }
     // An organization's leader switching sharing of one event or
-    // announcement for their organization, which the branch approved.
+    // announcement for their organization, which follows the branch.
     function leaderSharing(branchId) {
       let org = request.resource.data.get('sharedChangedBy', '');
       return changed().hasOnly(['sharedWithOrgs', 'sharedChangedBy'])
@@ -360,17 +360,15 @@ service cloud.firestore {
       allow delete: if isMineById(memberId) || leaderOf(resource.data.orgId);
     }
 
-    // An organization asking to follow a charity (<orgId>_<branchId>).
+    // A charity an organization follows (<orgId>_<branchId>). Approved
+    // organizations can follow any charity; nobody else can add one.
     match /partnerFollows/{followId} {
       allow read: if signedIn();
-      // A leader asks, as pending.
-      allow create: if approvedLeaderOf(request.resource.data.orgId)
+      allow create, update: if approvedLeaderOf(request.resource.data.orgId)
                     && followId == request.resource.data.orgId + '_' + request.resource.data.branchId
-                    && request.resource.data.status == 'pending';
-      // That charity's admins approve or decline; leaders may ask again.
-      allow update: if (signedIn() && adminOf(resource.data.get('branchName', '')))
-                    || (approvedLeaderOf(resource.data.orgId)
-                        && request.resource.data.status == 'pending');
+                    && request.resource.data.status == 'approved'
+                    && get(/databases/$(database)/documents/organizations/$(request.resource.data.branchId)).data.name
+                         == request.resource.data.branchName;
       allow delete: if leaderOf(resource.data.orgId)
                     || (signedIn() && adminOf(resource.data.get('branchName', '')));
     }

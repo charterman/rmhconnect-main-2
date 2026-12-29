@@ -144,7 +144,7 @@ class _PartnerJoinPageState extends State<PartnerJoinPage> {
           children: [
             Text(
               creating
-                  ? 'An admin reviews every new organization. Once it\'s approved you\'ll be its first leader: you can let people in, ask charities to let you follow them, and choose which events and announcements members see.'
+                  ? 'An admin reviews every new organization. Once it\'s approved you\'ll be its first leader: you can let people in, follow charities, and choose which events and announcements members see.'
                   : 'The organization\'s leaders will review your request. Once you\'re in, you\'ll see the events and announcements they share, and can sign up through them.',
               style: const TextStyle(color: CharityConnectTheme.secondaryTextColor, height: 1.4),
             ),
