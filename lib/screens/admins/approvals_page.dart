@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -11,8 +13,20 @@ import 'package:rmhconnect/services/membership_service.dart';
 import 'package:rmhconnect/services/partner_org_service.dart';
 import 'package:rmhconnect/widgets/application_card.dart';
 
-/// Admin inbox: event sign-up requests for the admin's branches, and
-/// volunteer milestone alerts.
+typedef _Doc = QueryDocumentSnapshot<Map<String, dynamic>>;
+
+/// A live list of things waiting for an admin.
+class _Feed {
+  List<_Doc>? docs;
+  Object? error;
+}
+
+/// Admin inbox, in two tabs.
+///
+/// People: volunteers applying to the admin's charities, sign-ups for those
+/// charities' events, and milestones. Organizations: new organizations
+/// (every admin sees and can decide on these), and organizations asking to
+/// follow one of the admin's charities.
 class ApprovalsPage extends StatefulWidget {
   const ApprovalsPage({super.key});
 
@@ -21,18 +35,64 @@ class ApprovalsPage extends StatefulWidget {
 }
 
 class _ApprovalsPageState extends State<ApprovalsPage> {
-  late final Future<List<String>> _branches = fetchPostableBranches();
-  // Created once so the lists keep one live listener each.
-  late final Stream<QuerySnapshot<Map<String, dynamic>>> _pendingRequests =
-      VolunteerService.requests
-          .where('status', isEqualTo: RequestStatus.pending)
-          .snapshots();
-  late final Stream<QuerySnapshot<Map<String, dynamic>>> _pendingApplications =
-      MembershipService.watchPending();
-  late final Stream<QuerySnapshot<Map<String, dynamic>>> _pendingFollows =
-      PartnerOrgService.watchPendingFollows();
-  late final Stream<QuerySnapshot<Map<String, dynamic>>> _openAlerts =
-      VolunteerService.alerts.where('dismissed', isEqualTo: false).snapshots();
+  final _applications = _Feed(), _signUps = _Feed(), _alerts = _Feed();
+  final _newOrgs = _Feed(), _follows = _Feed();
+  final List<StreamSubscription> _subs = [];
+
+  /// The charities this admin looks after; null while loading.
+  Set<String>? _branches;
+  Object? _branchError;
+
+  /// Creators of new organizations, loaded once for each request.
+  final Map<String, Future<Map<String, dynamic>>> _creators = {};
+
+  int _peopleView = 0;
+  int _orgView = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    fetchPostableBranches().then((b) {
+      if (mounted) setState(() => _branches = b.toSet());
+    }).catchError((Object e) {
+      if (mounted) setState(() => _branchError = e);
+    });
+    void listen(_Feed feed, Stream<QuerySnapshot<Map<String, dynamic>>> stream) =>
+        _subs.add(stream.listen((s) {
+          if (mounted) setState(() => feed.docs = s.docs);
+        }, onError: (Object e) {
+          if (mounted) setState(() => feed.error = e);
+        }));
+    listen(_applications, MembershipService.watchPending());
+    listen(
+        _signUps,
+        VolunteerService.requests
+            .where('status', isEqualTo: RequestStatus.pending)
+            .snapshots());
+    listen(_alerts,
+        VolunteerService.alerts.where('dismissed', isEqualTo: false).snapshots());
+    listen(_newOrgs, PartnerOrgService.watchPendingOrgs());
+    listen(_follows, PartnerOrgService.watchPendingFollows());
+  }
+
+  @override
+  void dispose() {
+    for (final s in _subs) {
+      s.cancel();
+    }
+    super.dispose();
+  }
+
+  /// [feed]'s items, only for this admin's charities when [branchField] is
+  /// given; null while loading.
+  List<_Doc>? _items(_Feed feed, [String? branchField]) {
+    if (branchField == null) return feed.docs;
+    final branches = _branches;
+    if (branches == null) return null;
+    return feed.docs
+        ?.where((d) => branches.contains(d.data()[branchField]))
+        .toList();
+  }
 
   void _snack(String msg) {
     if (!mounted) return;
@@ -45,6 +105,8 @@ class _ApprovalsPageState extends State<ApprovalsPage> {
       _snack(done);
     } on CapacityFullException catch (e) {
       _snack(e.message);
+    } on StateError catch (e) {
+      _snack(e.message);
     } catch (e) {
       _snack('Error: $e');
     }
@@ -52,37 +114,121 @@ class _ApprovalsPageState extends State<ApprovalsPage> {
 
   @override
   Widget build(BuildContext context) {
+    final applications = _items(_applications, 'branchName');
+    final signUps = _items(_signUps, 'orgName');
+    final alerts = _items(_alerts);
+    final newOrgs = _items(_newOrgs);
+    final follows = _items(_follows, 'branchName');
+    int n(List? l) => l?.length ?? 0;
+    String label(String text, int count) => count == 0 ? text : '$text ($count)';
+
     return DefaultTabController(
-      length: 4,
+      length: 2,
       child: Scaffold(
         backgroundColor: CharityConnectTheme.backgroundColor,
         appBar: AppBar(
           automaticallyImplyLeading: false,
           title: const Text('Approvals'),
-          bottom: const TabBar(
-            isScrollable: true,
-            tabAlignment: TabAlignment.start,
+          bottom: TabBar(
             labelColor: Colors.white,
             unselectedLabelColor: Colors.white70,
             indicatorColor: Colors.white,
             tabs: [
-              Tab(text: 'Volunteers'),
-              Tab(text: 'Organizations'),
-              Tab(text: 'Event sign-ups'),
-              Tab(text: 'Milestones'),
+              Tab(text: label('People', n(applications) + n(signUps))),
+              Tab(text: label('Organizations', n(newOrgs) + n(follows))),
             ],
           ),
         ),
         body: TabBarView(
           children: [
-            _pendingApplicationsTab(),
-            _pendingFollowsTab(),
-            _pendingShiftRequests(),
-            _milestoneAlerts(),
+            _section(
+              selected: _peopleView,
+              onSelect: (i) => setState(() => _peopleView = i),
+              labels: [
+                label('Applications', n(applications)),
+                label('Event sign-ups', n(signUps)),
+                label('Milestones', n(alerts)),
+              ],
+              views: [
+                () => _applicationsList(applications),
+                () => _signUpsList(signUps),
+                () => _alertsList(alerts),
+              ],
+            ),
+            _section(
+              selected: _orgView,
+              onSelect: (i) => setState(() => _orgView = i),
+              labels: [
+                label('New organizations', n(newOrgs)),
+                label('Follow requests', n(follows)),
+              ],
+              views: [
+                () => _newOrgsList(newOrgs),
+                () => _followsList(follows),
+              ],
+            ),
           ],
         ),
       ),
     );
+  }
+
+  /// A row of choices with the chosen list below.
+  Widget _section({
+    required int selected,
+    required ValueChanged<int> onSelect,
+    required List<String> labels,
+    required List<Widget Function()> views,
+  }) =>
+      Column(
+        children: [
+          Align(
+            alignment: Alignment.centerLeft,
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+              child: Row(
+                children: [
+                  for (var i = 0; i < labels.length; i++)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: PillChip(
+                        label: labels[i],
+                        selected: i == selected,
+                        onTap: () => onSelect(i),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          Expanded(child: views[selected]()),
+        ],
+      );
+
+  /// [items] as cards, or why there are none to show.
+  Widget _list(_Feed feed, List<_Doc>? items,
+      {required Widget empty,
+      required Widget Function(_Doc) card,
+      bool needsBranches = true}) {
+    final error = feed.error ?? (needsBranches ? _branchError : null);
+    if (error != null) return _error(error);
+    if (items == null) return const Center(child: CircularProgressIndicator());
+    if (items.isEmpty) return empty;
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [for (final d in items) card(d)],
+    );
+  }
+
+  /// Sorted by the time in [field].
+  static List<_Doc>? _byTime(List<_Doc>? docs, String field,
+      {bool newestFirst = false}) {
+    int t(_Doc d) => (d.data()[field] as Timestamp?)?.millisecondsSinceEpoch ?? 0;
+    return docs == null
+        ? null
+        : ([...docs]..sort((a, b) =>
+            newestFirst ? t(b).compareTo(t(a)) : t(a).compareTo(t(b))));
   }
 
   Widget _error(Object? e) => Center(
@@ -92,47 +238,45 @@ class _ApprovalsPageState extends State<ApprovalsPage> {
         ),
       );
 
-  /// Lists pending docs from [stream] for this admin's charities
-  /// (`branchName`), oldest first.
-  Widget _pendingForMyBranches({
-    required Stream<QuerySnapshot<Map<String, dynamic>>> stream,
-    required String timeField,
-    required Widget empty,
-    required Widget Function(QueryDocumentSnapshot<Map<String, dynamic>> doc) card,
-  }) {
-    return FutureBuilder<List<String>>(
-      future: _branches,
-      builder: (context, branchSnap) {
-        if (!branchSnap.hasData) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        final branches = branchSnap.data!.toSet();
-        return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: stream,
-          builder: (context, snap) {
-            if (snap.hasError) return _error(snap.error);
-            if (!snap.hasData) {
-              return const Center(child: CircularProgressIndicator());
-            }
-            final docs = snap.data!.docs
-                .where((d) => branches.contains(d.data()['branchName']))
-                .toList()
-              ..sort((a, b) => ((a.data()[timeField] as Timestamp?)?.millisecondsSinceEpoch ?? 0)
-                  .compareTo((b.data()[timeField] as Timestamp?)?.millisecondsSinceEpoch ?? 0));
-            if (docs.isEmpty) return empty;
-            return ListView(
-              padding: const EdgeInsets.all(16),
-              children: [for (final d in docs) card(d)],
-            );
-          },
-        );
-      },
-    );
-  }
+  Widget _newOrgsList(List<_Doc>? items) => _list(
+        _newOrgs,
+        _byTime(items, 'submittedAt'),
+        needsBranches: false, // every admin decides on these
+        empty: const EmptyState(
+            icon: Icons.groups_2_outlined,
+            message: 'No new organizations waiting.'),
+        card: (doc) {
+          final org = PartnerOrg(doc.id, doc.data());
+          return FutureBuilder<Map<String, dynamic>>(
+            future: _creators.putIfAbsent(
+                '${doc.id}/${doc.data()['submittedAt']}',
+                () => PartnerOrgService.creatorOf(org)),
+            builder: (context, snap) => ApplicationCard(
+              data: snap.data?.isNotEmpty == true
+                  ? snap.data!
+                  : {
+                      'fullName': 'Creator',
+                      'email': org.data['contactEmail'],
+                      'phone': org.data['contactPhone'],
+                    },
+              heading: 'New organization: ${org.name}',
+              about: org.description,
+              onApprove: () => _run(() => PartnerOrgService.approveOrg(org.id),
+                  '${org.name} is approved'),
+              onDecline: () async {
+                final note = await askDeclineReason(context, org.name);
+                if (note == null) return;
+                await _run(() => PartnerOrgService.declineOrg(org.id, note),
+                    'Declined ${org.name}');
+              },
+            ),
+          );
+        },
+      );
 
-  Widget _pendingApplicationsTab() => _pendingForMyBranches(
-        stream: _pendingApplications,
-        timeField: 'submittedAt',
+  Widget _applicationsList(List<_Doc>? items) => _list(
+        _applications,
+        _byTime(items, 'submittedAt'),
         empty: const EmptyState(
             icon: Icons.how_to_reg_outlined,
             message: 'No volunteer applications waiting.'),
@@ -153,9 +297,9 @@ class _ApprovalsPageState extends State<ApprovalsPage> {
         },
       );
 
-  Widget _pendingFollowsTab() => _pendingForMyBranches(
-        stream: _pendingFollows,
-        timeField: 'requestedAt',
+  Widget _followsList(List<_Doc>? items) => _list(
+        _follows,
+        _byTime(items, 'requestedAt'),
         empty: const EmptyState(
             icon: Icons.groups_2_outlined,
             message: 'No organizations waiting to follow your charities.'),
@@ -231,84 +375,38 @@ class _ApprovalsPageState extends State<ApprovalsPage> {
         },
       );
 
-  Widget _pendingShiftRequests() {
-    return FutureBuilder<List<String>>(
-      future: _branches,
-      builder: (context, branchSnap) {
-        if (!branchSnap.hasData) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        final branches = branchSnap.data!.toSet();
-        return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: _pendingRequests,
-          builder: (context, snap) {
-            if (snap.hasError) return _error(snap.error);
-            if (!snap.hasData) {
-              return const Center(child: CircularProgressIndicator());
-            }
-            final docs = snap.data!.docs
-                .where((r) => branches.contains(r.data()['orgName']))
-                .toList();
-            docs.sort((a, b) {
-              final ta = a.data()['eventDateTime'] as Timestamp?;
-              final tb = b.data()['eventDateTime'] as Timestamp?;
-              return (ta?.millisecondsSinceEpoch ?? 0)
-                  .compareTo(tb?.millisecondsSinceEpoch ?? 0);
-            });
-            if (docs.isEmpty) {
-              return const EmptyState(
-                  icon: Icons.event_available_outlined,
-                  message: 'No event sign-ups waiting.');
-            }
-            return ListView(
-              padding: const EdgeInsets.all(16),
-              children: docs.map((r) {
-                final d = r.data();
-                final name = (d['name'] as String?) ?? 'Volunteer';
-                return RequestCard(
-                  requestId: r.id,
-                  data: d,
-                  showEvent: true,
-                  onApprove: () => _run(
-                      () => VolunteerService.approveRequest(r.id),
-                      'Approved $name for ${d['eventTitle']}'),
-                  onDeny: () => _run(() => VolunteerService.denyRequest(r.id),
-                      'Declined $name'),
-                );
-              }).toList(),
-            );
-          },
-        );
-      },
-    );
-  }
+  Widget _signUpsList(List<_Doc>? items) => _list(
+        _signUps,
+        _byTime(items, 'eventDateTime'),
+        empty: const EmptyState(
+            icon: Icons.event_available_outlined,
+            message: 'No event sign-ups waiting.'),
+        card: (r) {
+          final d = r.data();
+          final name = (d['name'] as String?) ?? 'Volunteer';
+          return RequestCard(
+            requestId: r.id,
+            data: d,
+            showEvent: true,
+            onApprove: () => _run(() => VolunteerService.approveRequest(r.id),
+                'Approved $name for ${d['eventTitle']}'),
+            onDeny: () => _run(() => VolunteerService.denyRequest(r.id),
+                'Declined $name'),
+          );
+        },
+      );
 
-  Widget _milestoneAlerts() {
-    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: _openAlerts,
-      builder: (context, snap) {
-        if (snap.hasError) return _error(snap.error);
-        if (!snap.hasData) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        final docs = [...snap.data!.docs];
-        docs.sort((a, b) {
-          final ta = a.data()['createdAt'] as Timestamp?;
-          final tb = b.data()['createdAt'] as Timestamp?;
-          return (tb?.millisecondsSinceEpoch ?? 0)
-              .compareTo(ta?.millisecondsSinceEpoch ?? 0);
-        });
-        if (docs.isEmpty) {
-          return const EmptyState(
-              icon: Icons.emoji_events_outlined,
-              message:
-                  'No new milestones. Mark volunteers as attended on an event to track their hours.');
-        }
-        return ListView(
-          padding: const EdgeInsets.all(16),
-          children: docs.map((a) {
-            final d = a.data();
-            final created = d['createdAt'] as Timestamp?;
+  Widget _alertsList(List<_Doc>? items) => _list(
+        _alerts,
+        _byTime(items, 'createdAt', newestFirst: true),
+        needsBranches: false,
+        empty: const EmptyState(
+            icon: Icons.emoji_events_outlined,
+            message:
+                'No new milestones. Mark volunteers as attended on an event to track their hours.'),
+        card: (a) {
+          final d = a.data();
+          final created = d['createdAt'] as Timestamp?;
             return Card(
               color: Colors.white,
               elevation: 0,
@@ -340,9 +438,6 @@ class _ApprovalsPageState extends State<ApprovalsPage> {
                 ),
               ),
             );
-          }).toList(),
-        );
-      },
-    );
-  }
+        },
+      );
 }

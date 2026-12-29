@@ -181,6 +181,9 @@ class ApplicationCard extends StatelessWidget {
 
   /// Shown above the name, e.g. the charity or organization applied to.
   final String? heading;
+
+  /// Shown under the heading, e.g. what a new organization does.
+  final String? about;
   final VoidCallback onApprove;
   final VoidCallback onDecline;
 
@@ -188,6 +191,7 @@ class ApplicationCard extends StatelessWidget {
     super.key,
     required this.data,
     this.heading,
+    this.about,
     required this.onApprove,
     required this.onDecline,
   });
@@ -231,6 +235,11 @@ class ApplicationCard extends StatelessWidget {
                         fontSize: 12.5,
                         fontWeight: FontWeight.w700,
                         color: CharityConnectTheme.primaryColor)),
+              ),
+            if ((about ?? '').isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Text(about!, style: const TextStyle(height: 1.35)),
               ),
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,

@@ -112,11 +112,14 @@ class MyOrganizationsList extends StatelessWidget {
               leading: const Icon(Icons.groups_2,
                   color: CharityConnectTheme.primaryColor),
               title: Text((m['orgName'] ?? 'Organization').toString()),
-              subtitle: Text(m['status'] == ApplicationStatus.pending
-                  ? 'Waiting for a leader to approve you'
-                  : m['role'] == 'leader'
-                      ? 'Leader'
-                      : 'Member'),
+              subtitle: Text(switch ((m['status'], m['role'])) {
+                (ApplicationStatus.pending, 'leader') =>
+                  'Waiting for an admin to approve it',
+                (ApplicationStatus.pending, _) =>
+                  'Waiting for a leader to approve you',
+                (_, 'leader') => 'Leader',
+                _ => 'Member',
+              }),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => Navigator.push(
                 context,

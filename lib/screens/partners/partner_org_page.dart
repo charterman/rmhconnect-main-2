@@ -68,6 +68,112 @@ class _PartnerOrgPageState extends State<PartnerOrgPage> {
     if (sent != null) _snack('Request sent to ${org.name}\'s leaders');
   }
 
+  /// Changes a declined organization and sends it to the admins again.
+  Future<void> _sendAgain(PartnerOrg org) async {
+    final name = TextEditingController(text: org.name);
+    final about = TextEditingController(text: org.description);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Send for approval again'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: name,
+                textCapitalization: TextCapitalization.words,
+                decoration: const InputDecoration(labelText: 'Organization name'),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: about,
+                maxLines: 4,
+                textCapitalization: TextCapitalization.sentences,
+                decoration: const InputDecoration(labelText: 'About the organization'),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Send')),
+        ],
+      ),
+    );
+    final newName = name.text, newAbout = about.text;
+    if (ok != true) return;
+    if (newName.trim().isEmpty || newAbout.trim().isEmpty) {
+      return _snack('Give it a name and a short description.');
+    }
+    await _run(() => PartnerOrgService.resubmit(org, newName, newAbout),
+        'Sent to the admins');
+  }
+
+  Future<void> _withdraw(PartnerOrg org) async {
+    if (!await _confirm('Withdraw ${org.name}?',
+        'The request to create it is deleted. You can start a new one any time.',
+        'Withdraw')) {
+      return;
+    }
+    final page = Navigator.of(context);
+    try {
+      await PartnerOrgService.withdraw(org);
+      if (page.mounted) page.pop();
+    } catch (_) {
+      _snack('Couldn\'t withdraw it. Try again.');
+    }
+  }
+
+  /// What people see while an organization isn't approved: its creator gets
+  /// the admins' answer, everyone else just that it isn't open.
+  Widget _notApproved(PartnerOrg org) {
+    final declined = org.status == ApplicationStatus.denied;
+    if (org.data['createdBy'] != _uid) {
+      return const EmptyState(
+          icon: Icons.hourglass_empty,
+          message: 'This organization isn\'t open yet. An admin has to approve it first.');
+    }
+    return ListView(
+      padding: const EdgeInsets.all(20),
+      children: [
+        Text(org.name, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
+        Text(org.description, style: const TextStyle(height: 1.4)),
+        const SizedBox(height: 18),
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: (declined ? CharityConnectTheme.errorColor : CharityConnectTheme.warningColor)
+                .withValues(alpha: 0.1),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Text(
+            declined
+                ? 'An admin didn\'t approve this organization'
+                    '${org.decisionNote.isEmpty ? '.' : ': "${org.decisionNote}"'}'
+                : 'Waiting for an admin to approve this organization. After that you can let people join and ask charities to let you follow them.',
+            style: const TextStyle(height: 1.35),
+          ),
+        ),
+        const SizedBox(height: 18),
+        if (declined) ...[
+          ElevatedButton.icon(
+            onPressed: () => _sendAgain(org),
+            icon: const Icon(Icons.send),
+            label: const Text('Change it and send again'),
+          ),
+          const SizedBox(height: 8),
+        ],
+        OutlinedButton(
+          onPressed: () => _withdraw(org),
+          style: OutlinedButton.styleFrom(foregroundColor: CharityConnectTheme.errorColor),
+          child: const Text('Withdraw request'),
+        ),
+      ],
+    );
+  }
+
   Future<void> _leave(PartnerOrg org) async {
     if (!await _confirm('Leave ${org.name}?',
         'You\'ll stop seeing the events and announcements it shares. To come back you\'ll need to ask again.',
@@ -413,7 +519,7 @@ class _PartnerOrgPageState extends State<PartnerOrgPage> {
           stream: _mine,
           builder: (context, mineSnap) {
             final mine = mineSnap.data;
-            final leader = org.isLeader(_uid) && mine?['status'] == ApplicationStatus.approved;
+            final leader = org.approved && org.isLeader(_uid) && mine?['status'] == ApplicationStatus.approved;
             final appBar = AppBar(
               backgroundColor: CharityConnectTheme.primaryColor,
               foregroundColor: Colors.white,
@@ -438,7 +544,7 @@ class _PartnerOrgPageState extends State<PartnerOrgPage> {
               return Scaffold(
                 backgroundColor: CharityConnectTheme.backgroundColor,
                 appBar: appBar,
-                body: _about(org, mine),
+                body: org.approved ? _about(org, mine) : _notApproved(org),
               );
             }
             return DefaultTabController(

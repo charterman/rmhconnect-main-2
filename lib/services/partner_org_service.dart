@@ -12,7 +12,10 @@ import 'package:rmhconnect/services/session.dart';
 ///
 /// Data:
 /// - `partnerOrgs/{orgId}`: `name`, `description`, `leaders` (uids),
-///   `createdBy`, `createdAt`, `contactEmail`, `contactPhone`
+///   `createdBy`, `createdAt`, `contactEmail`, `contactPhone`, and `status`:
+///   a new organization is pending until any admin approves it. Until then
+///   it can't take members or follow charities, and only its creator (and
+///   admins) see it.
 /// - `partnerOrgMembers/{orgId}_{uid}`: a request to join or a membership:
 ///   `status`, `fullName`, `email`, `phone`, `photoUrl`, `role`
 ///   ('leader' / 'member'). Approved members also have the org's id in
@@ -30,6 +33,11 @@ class PartnerOrg {
   String get description => (data['description'] ?? '').toString();
   List<String> get leaders => List<String>.from(data['leaders'] ?? const []);
   bool isLeader(String? uid) => uid != null && leaders.contains(uid);
+
+  /// pending / approved / denied, decided by an admin.
+  String get status => (data['status'] ?? ApplicationStatus.pending).toString();
+  bool get approved => status == ApplicationStatus.approved;
+  String get decisionNote => (data['decisionNote'] ?? '').toString();
 }
 
 class PartnerOrgService {
@@ -71,8 +79,20 @@ class PartnerOrgService {
   static Stream<PartnerOrg?> watch(String orgId) => orgs.doc(orgId).snapshots().map(
       (s) => s.data() == null ? null : PartnerOrg(s.id, s.data()!));
 
-  /// Creates an organization. The creator verifies themselves the same way
-  /// members do and becomes its first leader.
+  /// Throws if another organization (that wasn't declined) has this name.
+  static Future<void> _checkName(String name, {String? except}) async {
+    final existing = await orgs.get();
+    if (existing.docs.any((d) =>
+        d.id != except &&
+        d.data()['status'] != ApplicationStatus.denied &&
+        (d.data()['name'] ?? '').toString().trim().toLowerCase() ==
+            name.toLowerCase())) {
+      throw StateError('An organization called "$name" already exists.');
+    }
+  }
+
+  /// Asks for a new organization. The creator verifies themselves the same
+  /// way members do, and becomes its first leader once an admin approves.
   static Future<String> create({
     required String name,
     required String description,
@@ -84,11 +104,7 @@ class PartnerOrgService {
     final uid = _uid;
     if (uid == null) throw StateError('Not signed in');
     final clean = name.trim();
-    final existing = await orgs.get();
-    if (existing.docs.any((d) =>
-        (d.data()['name'] ?? '').toString().trim().toLowerCase() == clean.toLowerCase())) {
-      throw StateError('An organization called "$clean" already exists.');
-    }
+    await _checkName(clean);
     final ref = orgs.doc();
     final photoId = await MembershipService.savePhoto(photo, 'org_${ref.id}', orgId: ref.id);
     final batch = _db.batch();
@@ -100,27 +116,100 @@ class PartnerOrgService {
       'createdAt': FieldValue.serverTimestamp(),
       'contactEmail': email.trim(),
       'contactPhone': phone.trim(),
+      'status': ApplicationStatus.pending,
+      'submittedAt': FieldValue.serverTimestamp(),
     });
     batch.set(members.doc(memberId(ref.id, uid)), {
       'orgId': ref.id,
       'orgName': clean,
       'uid': uid,
-      'status': ApplicationStatus.approved,
+      'status': ApplicationStatus.pending,
       'role': 'leader',
       'fullName': fullName.trim(),
       'email': email.trim(),
       'phone': phone.trim(),
       'photoId': photoId,
       'submittedAt': FieldValue.serverTimestamp(),
-      'decidedAt': FieldValue.serverTimestamp(),
-    });
-    batch.update(_db.collection('users').doc(uid), {
-      userField: FieldValue.arrayUnion([ref.id]),
-      changedByOrgField: ref.id,
     });
     await batch.commit();
     return ref.id;
   }
+
+  /// Sends a declined organization to the admins again.
+  static Future<void> resubmit(
+      PartnerOrg org, String name, String description) async {
+    final uid = _uid;
+    if (uid == null) throw StateError('Not signed in');
+    final clean = name.trim();
+    await _checkName(clean, except: org.id);
+    final batch = _db.batch();
+    batch.update(orgs.doc(org.id), {
+      'name': clean,
+      'description': description.trim(),
+      'status': ApplicationStatus.pending,
+      'submittedAt': FieldValue.serverTimestamp(),
+      'decisionNote': '',
+    });
+    batch.update(members.doc(memberId(org.id, uid)), {
+      'orgName': clean,
+      'status': ApplicationStatus.pending,
+      'submittedAt': FieldValue.serverTimestamp(),
+      'decisionNote': '',
+    });
+    await batch.commit();
+  }
+
+  /// Withdraws an organization that hasn't been approved.
+  static Future<void> withdraw(PartnerOrg org) async {
+    final batch = _db.batch();
+    batch.delete(orgs.doc(org.id));
+    batch.delete(members.doc(memberId(org.id, _uid!)));
+    await batch.commit();
+  }
+
+  // ── Approving new organizations (any admin) ───────────────────────────────
+
+  static Stream<QuerySnapshot<Map<String, dynamic>>> watchPendingOrgs() =>
+      orgs.where('status', isEqualTo: ApplicationStatus.pending).snapshots();
+
+  /// The creator's details and photo, for the admin deciding.
+  static Future<Map<String, dynamic>> creatorOf(PartnerOrg org) async =>
+      (await members
+              .doc(memberId(org.id, (org.data['createdBy'] ?? '').toString()))
+              .get())
+          .data() ??
+      {};
+
+  static Future<void> _decide(String orgId, String status, String note) async {
+    final org = (await orgs.doc(orgId).get()).data();
+    if (org == null) throw StateError('This organization no longer exists.');
+    if (org['status'] != ApplicationStatus.pending) {
+      throw StateError('Another admin has already decided on this one.');
+    }
+    final creator = org['createdBy'] as String;
+    final decision = {
+      'status': status,
+      'decidedBy': _uid,
+      'decidedByName': await _myName(),
+      'decidedAt': FieldValue.serverTimestamp(),
+      'decisionNote': note.trim(),
+    };
+    final batch = _db.batch();
+    batch.update(orgs.doc(orgId), decision);
+    batch.update(members.doc(memberId(orgId, creator)), decision);
+    if (status == ApplicationStatus.approved) {
+      batch.update(_db.collection('users').doc(creator), {
+        userField: FieldValue.arrayUnion([orgId]),
+        changedByOrgField: orgId,
+      });
+    }
+    await batch.commit();
+  }
+
+  static Future<void> approveOrg(String orgId) =>
+      _decide(orgId, ApplicationStatus.approved, '');
+  static Future<void> declineOrg(String orgId, String note) =>
+      _decide(orgId, ApplicationStatus.denied, note);
 
   // ── Members ───────────────────────────────────────────────────────────────
 

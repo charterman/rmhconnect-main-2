@@ -40,7 +40,9 @@ class _PartnerOrgsPageState extends State<PartnerOrgsPage> {
       case ApplicationStatus.approved:
         return m!['role'] == 'leader' ? 'Leader' : 'Member';
       case ApplicationStatus.pending:
-        return 'Request pending';
+        return m!['role'] == 'leader'
+            ? 'Waiting for admin approval'
+            : 'Request pending';
       case ApplicationStatus.denied:
         return 'Not approved';
     }
@@ -75,7 +77,8 @@ class _PartnerOrgsPageState extends State<PartnerOrgsPage> {
               final all = snap.data!;
               final yours = all.where((o) => mine.containsKey(o.id)).toList();
               final others = all
-                  .where((o) => !mine.containsKey(o.id))
+                  // Not listed until an admin has approved it.
+                  .where((o) => o.approved && !mine.containsKey(o.id))
                   .where((o) =>
                       _query.isEmpty ||
                       o.name.toLowerCase().contains(_query) ||

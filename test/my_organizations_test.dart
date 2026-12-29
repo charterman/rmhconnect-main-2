@@ -27,11 +27,13 @@ void main() {
     await pump(t, const [], const [
       {'orgId': 'a', 'orgName': 'School', 'status': 'approved', 'role': 'leader'},
       {'orgId': 'b', 'orgName': 'Club', 'status': 'pending', 'role': 'member'},
+      {'orgId': 'd', 'orgName': 'New', 'status': 'pending', 'role': 'leader'},
       {'orgId': 'c', 'orgName': 'Nope', 'status': 'denied', 'role': 'member'},
     ]);
     expect(find.text('School'), findsOneWidget);
     expect(find.text('Leader'), findsOneWidget);
     expect(find.text('Waiting for a leader to approve you'), findsOneWidget);
+    expect(find.text('Waiting for an admin to approve it'), findsOneWidget);
     expect(find.text('Nope'), findsNothing);
   });
 

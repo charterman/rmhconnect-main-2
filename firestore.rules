@@ -70,6 +70,17 @@ service cloud.firestore {
           && exists(orgPath(orgId))
           && get(orgPath(orgId)).data.get('leaders', []).hasAny([request.auth.uid]);
     }
+    // Leader of an organization the admins approved.
+    function approvedLeaderOf(orgId) {
+      return leaderOf(orgId) && orgApproved(orgId);
+    }
+    function orgApproved(orgId) {
+      return get(orgPath(orgId)).data.get('status', '') == 'approved';
+    }
+    // The fields an admin fills in when deciding.
+    function decisionFields() {
+      return ['status', 'decidedBy', 'decidedByName', 'decidedAt', 'decisionNote'];
+    }
     // Leader once this write is done (counts an organization being created
     // in the same batch).
     function leaderOfAfter(orgId) {
@@ -97,7 +108,7 @@ service cloud.firestore {
       let org = request.resource.data.get('sharedChangedBy', '');
       return changed().hasOnly(['sharedWithOrgs', 'sharedChangedBy'])
           && onlyAddsOrRemoves('sharedWithOrgs', org)
-          && leaderOf(org)
+          && approvedLeaderOf(org)
           && followApproved(org, branchId);
     }
 
@@ -150,7 +161,7 @@ service cloud.firestore {
                           && changed().hasOnly(['partnerOrgs', 'partnerOrgsChangedBy'])
                           && onlyAddsOrRemoves('partnerOrgs',
                                request.resource.data.get('partnerOrgsChangedBy', ''))
-                          && leaderOfAfter(request.resource.data.get('partnerOrgsChangedBy', '')));
+                          && approvedLeaderOf(request.resource.data.get('partnerOrgsChangedBy', '')));
 
       // Deleting your own account; super admins can remove anyone.
       allow delete: if isMe(uid) || isSuperAdmin();
@@ -289,14 +300,26 @@ service cloud.firestore {
     // ── NEW: Organizations ────────────────────────────────────────────────
     match /partnerOrgs/{partnerOrgId} {
       allow read: if signedIn();
-      // You become its first (and only) leader.
+      // Anyone may ask for one, as pending; you're its only leader.
       allow create: if signedIn()
                     && request.resource.data.createdBy == request.auth.uid
-                    && request.resource.data.leaders == [request.auth.uid];
-      // Leaders edit it; it always keeps at least one leader.
-      allow update: if signedIn()
-                    && resource.data.get('leaders', []).hasAny([request.auth.uid])
-                    && request.resource.data.get('leaders', []).size() > 0;
+                    && request.resource.data.leaders == [request.auth.uid]
+                    && request.resource.data.status == 'pending';
+      // Any admin decides on a pending one. Its leaders can't: they manage
+      // it once approved (always keeping a leader), or send it again if it
+      // was declined.
+      allow update: if (isAdmin()
+                        && resource.data.get('status', '') == 'pending'
+                        && request.resource.data.status in ['approved', 'denied']
+                        && changed().hasOnly(decisionFields()))
+                    || (signedIn()
+                        && resource.data.get('leaders', []).hasAny([request.auth.uid])
+                        && ((resource.data.get('status', '') == 'approved'
+                             && changed().hasOnly(['leaders', 'description', 'contactEmail', 'contactPhone'])
+                             && request.resource.data.get('leaders', []).size() > 0)
+                            || (resource.data.get('status', '') == 'denied'
+                                && request.resource.data.status == 'pending'
+                                && changed().hasOnly(['status', 'name', 'description', 'submittedAt', 'decisionNote']))));
       allow delete: if (signedIn() && resource.data.get('leaders', []).hasAny([request.auth.uid]))
                     || isSuperAdmin();
     }
@@ -309,20 +332,31 @@ service cloud.firestore {
                     && request.resource.data.uid == request.auth.uid
                     && memberId == request.resource.data.orgId + '_' + request.auth.uid
                     && (
-                      // Asking to join.
+                      // Asking to join an approved one.
                       (request.resource.data.status == 'pending'
-                        && request.resource.data.role == 'member')
+                        && request.resource.data.role == 'member'
+                        && orgApproved(request.resource.data.orgId))
                       // The creator, in the same write that creates it.
-                      || (request.resource.data.role == 'leader'
+                      || (request.resource.data.status == 'pending'
+                        && request.resource.data.role == 'leader'
                         && leaderOfAfter(request.resource.data.orgId))
                     );
-      // Leaders approve, decline and change roles; you may ask again.
-      allow update: if leaderOf(resource.data.orgId)
+      // Leaders approve, decline and change roles; admins decide on a new
+      // organization's creator; you may ask again.
+      allow update: if approvedLeaderOf(resource.data.orgId)
+                    || (isAdmin()
+                        && resource.data.status == 'pending'
+                        && resource.data.role == 'leader'
+                        && request.resource.data.status in ['approved', 'denied']
+                        && changed().hasOnly(decisionFields()))
                     || (signedIn()
                         && resource.data.uid == request.auth.uid
                         && request.resource.data.uid == request.auth.uid
+                        && request.resource.data.orgId == resource.data.orgId
                         && request.resource.data.status == 'pending'
-                        && request.resource.data.role == 'member');
+                        && (request.resource.data.role == 'member'
+                            || (request.resource.data.role == 'leader'
+                                && resource.data.role == 'leader')));
       allow delete: if isMineById(memberId) || leaderOf(resource.data.orgId);
     }
 
@@ -330,12 +364,12 @@ service cloud.firestore {
     match /partnerFollows/{followId} {
       allow read: if signedIn();
       // A leader asks, as pending.
-      allow create: if leaderOf(request.resource.data.orgId)
+      allow create: if approvedLeaderOf(request.resource.data.orgId)
                     && followId == request.resource.data.orgId + '_' + request.resource.data.branchId
                     && request.resource.data.status == 'pending';
       // That charity's admins approve or decline; leaders may ask again.
       allow update: if (signedIn() && adminOf(resource.data.get('branchName', '')))
-                    || (leaderOf(resource.data.orgId)
+                    || (approvedLeaderOf(resource.data.orgId)
                         && request.resource.data.status == 'pending');
       allow delete: if leaderOf(resource.data.orgId)
                     || (signedIn() && adminOf(resource.data.get('branchName', '')));
